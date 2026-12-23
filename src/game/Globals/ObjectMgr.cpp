@@ -3878,7 +3878,7 @@ void ObjectMgr::DistributeRankPoints(uint32 team, uint32 dateBegin, bool flush /
     float RP;
     uint32 HK;
 
-    HonorStandingList list = GetStandingListBySide(team);
+    HonorStandingList& list = GetStandingListBySide(team);
 
     if (list.empty())
         return;
@@ -3910,7 +3910,7 @@ void ObjectMgr::DistributeRankPoints(uint32 team, uint32 dateBegin, bool flush /
     }
 }
 
-HonorStandingList ObjectMgr::GetStandingListBySide(uint32 side)
+HonorStandingList& ObjectMgr::GetStandingListBySide(uint32 side)
 {
     switch (side)
     {
