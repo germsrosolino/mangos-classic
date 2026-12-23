@@ -547,6 +547,8 @@ class Spell
 
         void SetCastItem(Item* item);
         Item* GetCastItem() const;
+        // Supply cooldown metadata for a simulated item use without creating an inventory item.
+        void SetItemCooldownPrototype(ItemPrototype const* proto) { m_itemCooldownPrototype = proto; }
 
         SpellEntry const* m_spellInfo;
         SpellEntry const* m_triggeredBySpellInfo;
@@ -809,6 +811,7 @@ class Spell
         ObjectGuid m_castItemGuid;                          // the item is looked up in its owner's inventory at each use
         ObjectGuid m_castItemOwnerGuid;
         bool m_itemCastSpell;
+        ItemPrototype const* m_itemCooldownPrototype = nullptr;
         ObjectGuid m_forwardedCastItemGuid;
 
         ObjectGuid m_originalCasterGUID;                    // real source of cast (aura caster/etc), used for spell targets selection
