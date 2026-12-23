@@ -5712,7 +5712,10 @@ SpellCastResult Spell::CheckCast(bool strict)
             case SPELL_EFFECT_SUMMON_PHANTASM:
             case SPELL_EFFECT_SUMMON_DEMON:
             {
-                if (m_caster->GetPetGuid())
+                // Eye of Kilrogg possesses a temporary creature; TakePossessOf
+                // temporarily unsummons the active pet and Uncharm restores it.
+                if (m_caster->GetPetGuid() &&
+                    !(m_spellInfo->Id == 126 && m_spellInfo->Effect[i] == SPELL_EFFECT_SUMMON_POSSESSED))
                     return SPELL_FAILED_ALREADY_HAVE_SUMMON;
 
                 if (m_caster->HasCharm())
