@@ -101,6 +101,11 @@ void WorldSession::HandlePetAction(WorldPacket& recv_data)
         return;
     }
 
+    // Clearing movement for an attack command must not remove active crowd control.
+    // Fear and confusion generators own the states that prevent melee attacks.
+    if (flag == ACT_COMMAND && spellid == COMMAND_ATTACK && petUnit->IsCrowdControlled())
+        return;
+
     CharmInfo* charmInfo = petUnit->GetCharmInfo();
     if (!charmInfo)
     {
