@@ -4961,6 +4961,9 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
     bool useStraightPath = false;
     bool followPath = false;
     bool unitToPlayer = false;
+#ifdef ENABLE_PLAYERBOTS
+    bool compareWaterCost = false;
+#endif
     if (para)
     {
         if (strcmp(para, "go") == 0)
@@ -4974,11 +4977,21 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
             useStraightPath = true;
         else if (strcmp(para, "to_me") == 0)
             unitToPlayer = true;
+#ifdef ENABLE_PLAYERBOTS
+        else if (strcmp(para, "compare_water") == 0)
+        {
+            unitToPlayer = true;
+            compareWaterCost = true;
+        }
+#endif
         else
         {
             PSendSysMessage("Use '.mmap path go' to move on target.");
             PSendSysMessage("Use '.mmap path straight' to generate straight path.");
             PSendSysMessage("Use '.mmap path to_me' to generate path from the target to you.");
+#ifdef ENABLE_PLAYERBOTS
+            PSendSysMessage("Use '.mmap path compare_water' to compare the target's default path with water cost 1.0.");
+#endif
         }
     }
 
@@ -5002,11 +5015,19 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
     // path
     PathFinder path(originUnit);
     path.setUseStrightPath(useStraightPath);
-    path.calculate(x, y, z);
+    if (!path.calculate(x, y, z))
+    {
+        PSendSysMessage("Path calculation failed: invalid start or destination.");
+        return true;
+    }
 
     PointsArray pointPath = path.getPath();
     PSendSysMessage("%s's path to %s:", originUnit->GetName(), destinationUnit->GetName());
     PSendSysMessage("Building %s", useStraightPath ? "StraightPath" : "SmoothPath");
+#ifdef ENABLE_PLAYERBOTS
+    if (compareWaterCost)
+        PSendSysMessage("Default filter (waypoints shown):");
+#endif
     PSendSysMessage("length " SIZEFMTD " type %u", pointPath.size(), path.getPathType());
 
     Vector3 start = path.getStartPosition();
@@ -5016,6 +5037,26 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
     PSendSysMessage("start      (%.3f, %.3f, %.3f)", start.x, start.y, start.z);
     PSendSysMessage("end        (%.3f, %.3f, %.3f)", end.x, end.y, end.z);
     PSendSysMessage("actual end (%.3f, %.3f, %.3f)", actualEnd.x, actualEnd.y, actualEnd.z);
+
+#ifdef ENABLE_PLAYERBOTS
+    if (compareWaterCost)
+    {
+        // Keep the unit, coordinates, and all other filter settings identical.
+        // Use a fresh PathFinder so the baseline's polygon cache cannot affect the comparison.
+        PathFinder waterPath(originUnit);
+        waterPath.setAreaCost(NAV_AREA_WATER, 1.0f);
+        waterPath.setUseStrightPath(useStraightPath);
+        if (waterPath.calculate(start, end))
+        {
+            Vector3 waterEnd = waterPath.getActualEndPosition();
+            PSendSysMessage("Water cost 1.0:");
+            PSendSysMessage("length " SIZEFMTD " type %u", waterPath.getPath().size(), waterPath.getPathType());
+            PSendSysMessage("actual end (%.3f, %.3f, %.3f)", waterEnd.x, waterEnd.y, waterEnd.z);
+        }
+        else
+            PSendSysMessage("Water cost 1.0: path calculation failed.");
+    }
+#endif
 
     if (!player->IsGameMaster())
         PSendSysMessage("Enable GM mode to see the path points.");
