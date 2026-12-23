@@ -176,6 +176,84 @@ bool PathFinder::calculate(Vector3 const& start, Vector3 const& dest, bool force
     updateFilter();
 
     BuildPolyPath(start, dest);
+
+#ifdef ENABLE_PLAYERBOTS
+    // A wading player can stand on the physical floor below the liquid navmesh
+    // surface. Retry only failed/incomplete routes from real playerbot positions.
+    // Do not alter raycasts, forced destinations, or existing successful paths.
+    if ((m_type & (PATHFIND_NOPATH | PATHFIND_INCOMPLETE)) &&
+        !forceDest && !straightLine && !m_ignoreNormalization &&
+        m_sourceUnit && m_sourceUnit->IsPlayer() &&
+        static_cast<Player const*>(m_sourceUnit)->GetPlayerbotAI() &&
+        !m_sourceUnit->GetTransport())
+    {
+        Vector3 unitPosition(m_sourceUnit->GetPositionX(), m_sourceUnit->GetPositionY(), m_sourceUnit->GetPositionZ());
+        if (inRange(start, unitPosition, 0.5f, 0.5f))
+        {
+            TerrainInfo const* terrain = m_sourceUnit->GetTerrain();
+            GridMapLiquidData liquid;
+            if (terrain->getLiquidStatus(start.x, start.y, start.z,
+                MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN, &liquid) == LIQUID_MAP_IN_WATER)
+            {
+                Vector3 projectedStart(start.x, start.y, liquid.level);
+                // Use a fresh polygon cache, but preserve the caller's filter and
+                // path options, including custom area costs and path length limits.
+                PathFinder surfacePath(m_sourceUnit, m_ignoreNormalization);
+                surfacePath.m_filter = m_filter;
+                surfacePath.m_navMesh = m_navMesh;
+                surfacePath.m_navMeshQuery = m_navMeshQuery;
+                surfacePath.m_pointPathLimit = m_pointPathLimit;
+                surfacePath.m_useStraightPath = m_useStraightPath;
+                surfacePath.setStartPosition(projectedStart);
+                surfacePath.setEndPosition(dest);
+                surfacePath.BuildPolyPath(projectedStart, dest);
+
+                if (surfacePath.m_type == PATHFIND_NORMAL && surfacePath.m_pathPoints.size() >= 2 &&
+                    inRange(surfacePath.getActualEndPosition(), dest, 1.0f, 1.0f))
+                {
+                    // The surface projection is for navigation, not physical
+                    // movement. Restore the real start and clamp liquid waypoints
+                    // to the unit's permitted height even if NormalizeZ is off.
+                    surfacePath.m_pathPoints.front() = start;
+                    float collisionHeight = m_sourceUnit->GetCollisionHeight();
+                    bool valid = true;
+                    for (size_t i = 1; i < surfacePath.m_pathPoints.size(); ++i)
+                    {
+                        Vector3& point = surfacePath.m_pathPoints[i];
+                        GridMapLiquidStatus status = terrain->getLiquidStatus(point.x, point.y, point.z,
+                            MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN);
+                        if (status == LIQUID_MAP_IN_WATER || status == LIQUID_MAP_UNDER_WATER || status == LIQUID_MAP_WATER_WALK)
+                            m_sourceUnit->UpdateAllowedPositionZ(point.x, point.y, point.z);
+
+                        Vector3 const& previous = surfacePath.m_pathPoints[i - 1];
+                        if (!MaNGOS::IsValidMapCoord(point.x, point.y, point.z) ||
+                            !m_sourceUnit->GetMap()->IsInLineOfSight(previous.x, previous.y, previous.z + collisionHeight,
+                                point.x, point.y, point.z + collisionHeight, true))
+                        {
+                            valid = false;
+                            break;
+                        }
+                    }
+
+                    // Only replace the original result with a complete, physically
+                    // plausible route; otherwise retain the baseline failure.
+                    if (valid)
+                    {
+                        m_pathPoints.swap(surfacePath.m_pathPoints);
+                        m_pathPolyRefs.swap(surfacePath.m_pathPolyRefs);
+                        m_polyLength = surfacePath.m_polyLength;
+                        m_pointPathLimit = surfacePath.m_pointPathLimit;
+                        m_type = PATHFIND_NORMAL;
+                        setActualEndPosition(m_pathPoints.back());
+                        DEBUG_FILTER_LOG(LOG_FILTER_PATHFINDING,
+                            "++ PathFinder::calculate() accepted water-surface projection for %u", m_sourceUnit->GetGUIDLow());
+                    }
+                }
+            }
+        }
+    }
+#endif
+
     return true;
 }
 
