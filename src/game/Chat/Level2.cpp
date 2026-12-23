@@ -32,6 +32,7 @@
 #include "Chat/Chat.h"
 #include "Globals/ObjectAccessor.h"
 #include "Maps/MapManager.h"
+#include "Maps/GridMap.h"
 #include "Tools/Language.h"
 #include "World/World.h"
 #include "GameEvents/GameEventMgr.h"
@@ -4963,6 +4964,7 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
     bool unitToPlayer = false;
 #ifdef ENABLE_PLAYERBOTS
     bool compareWaterCost = false;
+    bool compareWaterSurface = false;
 #endif
     if (para)
     {
@@ -4983,6 +4985,11 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
             unitToPlayer = true;
             compareWaterCost = true;
         }
+        else if (strcmp(para, "compare_surface") == 0)
+        {
+            unitToPlayer = true;
+            compareWaterSurface = true;
+        }
 #endif
         else
         {
@@ -4991,6 +4998,7 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
             PSendSysMessage("Use '.mmap path to_me' to generate path from the target to you.");
 #ifdef ENABLE_PLAYERBOTS
             PSendSysMessage("Use '.mmap path compare_water' to compare the target's default path with water cost 1.0.");
+            PSendSysMessage("Use '.mmap path compare_surface' to compare paths starting at the liquid surface.");
 #endif
         }
     }
@@ -5025,7 +5033,7 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
     PSendSysMessage("%s's path to %s:", originUnit->GetName(), destinationUnit->GetName());
     PSendSysMessage("Building %s", useStraightPath ? "StraightPath" : "SmoothPath");
 #ifdef ENABLE_PLAYERBOTS
-    if (compareWaterCost)
+    if (compareWaterCost || compareWaterSurface)
         PSendSysMessage("Default filter (waypoints shown):");
 #endif
     PSendSysMessage("length " SIZEFMTD " type %u", pointPath.size(), path.getPathType());
@@ -5055,6 +5063,55 @@ bool ChatHandler::HandleMmapPathCommand(char* args)
         }
         else
             PSendSysMessage("Water cost 1.0: path calculation failed.");
+    }
+
+    if (compareWaterSurface)
+    {
+        if (originUnit->GetTransport() || destinationUnit->GetTransport())
+            PSendSysMessage("Surface comparison is not supported on transports.");
+        else
+        {
+            GridMapLiquidData liquid;
+            GridMapLiquidStatus status = originUnit->GetTerrain()->getLiquidStatus(
+                start.x, start.y, start.z, MAP_LIQUID_TYPE_WATER | MAP_LIQUID_TYPE_OCEAN, &liquid);
+            PSendSysMessage("Liquid status: %u", uint32(status));
+            if (status == LIQUID_MAP_IN_WATER || status == LIQUID_MAP_UNDER_WATER)
+            {
+                PSendSysMessage("Liquid surface %.3f, floor %.3f", liquid.level, liquid.depth_level);
+                // Test projected start positions without moving the unit or changing filter costs.
+                const float offsets[] = { 0.0f, 0.5f };
+                for (float offset : offsets)
+                {
+                    Vector3 projectedStart(start.x, start.y, liquid.level + offset);
+                    PathFinder surfacePath(originUnit);
+                    surfacePath.setUseStrightPath(false);
+                    PSendSysMessage("Surface + %.1f (start Z %.3f):", offset, projectedStart.z);
+                    if (surfacePath.calculate(projectedStart, end))
+                    {
+                        Vector3 surfaceEnd = surfacePath.getActualEndPosition();
+                        PSendSysMessage("length " SIZEFMTD " type %u", surfacePath.getPath().size(), surfacePath.getPathType());
+                        PSendSysMessage("actual end (%.3f, %.3f, %.3f)", surfaceEnd.x, surfaceEnd.y, surfaceEnd.z);
+                    }
+                    else
+                        PSendSysMessage("Path calculation failed.");
+                }
+            }
+            else
+                PSendSysMessage("Surface projection skipped: origin not in or under water.");
+
+            // Control: distinguish a corridor failure from a failed smooth-point generation.
+            PathFinder straightPath(originUnit);
+            straightPath.setUseStrightPath(true);
+            PSendSysMessage("Original start, straight path (no smoothing):");
+            if (straightPath.calculate(start, end))
+            {
+                Vector3 straightEnd = straightPath.getActualEndPosition();
+                PSendSysMessage("length " SIZEFMTD " type %u", straightPath.getPath().size(), straightPath.getPathType());
+                PSendSysMessage("actual end (%.3f, %.3f, %.3f)", straightEnd.x, straightEnd.y, straightEnd.z);
+            }
+            else
+                PSendSysMessage("Path calculation failed.");
+        }
     }
 #endif
 
