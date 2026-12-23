@@ -3556,7 +3556,7 @@ void Spell::SendSpellCooldown()
         return;
 
     Item* castItem = GetCastItem();
-    m_trueCaster->AddCooldown(*m_spellInfo, castItem ? castItem->GetProto() : nullptr, m_spellInfo->HasAttribute(SPELL_ATTR_COOLDOWN_ON_EVENT));
+    m_trueCaster->AddCooldown(*m_spellInfo, castItem ? castItem->GetProto() : m_itemCooldownPrototype, m_spellInfo->HasAttribute(SPELL_ATTR_COOLDOWN_ON_EVENT));
 }
 
 void Spell::update(uint32 difftime)
@@ -4754,7 +4754,7 @@ SpellCastResult Spell::CheckCast(bool strict)
     // check cooldowns to prevent cheating (ignore passive spells, that client side visual only)
     Item* castItem = GetCastItem();
     if (!m_ignoreCooldowns && !m_spellInfo->HasAttribute(SPELL_ATTR_PASSIVE)
-            && !m_trueCaster->IsSpellReady(*m_spellInfo, castItem ? castItem->GetProto() : nullptr))
+            && !m_trueCaster->IsSpellReady(*m_spellInfo, castItem ? castItem->GetProto() : m_itemCooldownPrototype))
     {
         if (m_triggeredByAuraSpell)
             return SPELL_FAILED_DONT_REPORT;
