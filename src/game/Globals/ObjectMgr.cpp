@@ -3743,6 +3743,7 @@ void ObjectMgr::LoadPlayerInfo()
 void ObjectMgr::LoadStandingList(uint32 dateBegin)
 {
     HonorStanding Standing;
+    uint32 const dateEnd = MaNGOS::Honor::ShiftHonorDate(dateBegin, 7);
 
     // needed for reload case
     AllyHonorStandingList.clear();
@@ -3752,7 +3753,7 @@ void ObjectMgr::LoadStandingList(uint32 dateBegin)
 
     Field* fields = nullptr;
     // this query create an ordered standing list
-    auto queryResult = CharacterDatabase.PQuery("SELECT guid,SUM(honor) as honor_sum FROM character_honor_cp WHERE TYPE = %u AND date BETWEEN %u AND %u GROUP BY guid ORDER BY honor_sum DESC", HONORABLE, dateBegin, dateBegin + 7);
+    auto queryResult = CharacterDatabase.PQuery("SELECT guid,SUM(honor) as honor_sum FROM character_honor_cp WHERE TYPE = %u AND date >= %u AND date < %u GROUP BY guid ORDER BY honor_sum DESC", HONORABLE, dateBegin, dateEnd);
     if (queryResult)
     {
         BarGoLink bar(queryResult->GetRowCount());
@@ -3765,7 +3766,7 @@ void ObjectMgr::LoadStandingList(uint32 dateBegin)
 
             kills = 0;
             // kills count with victim setted ( not zero value )
-            auto queryResult2 = CharacterDatabase.PQuery("SELECT COUNT(*) FROM character_honor_cp WHERE guid = %u AND victim>0 AND TYPE = %u AND date BETWEEN %u AND %u", guid, HONORABLE, dateBegin, dateBegin + 7);
+            auto queryResult2 = CharacterDatabase.PQuery("SELECT COUNT(*) FROM character_honor_cp WHERE guid = %u AND victim>0 AND TYPE = %u AND date >= %u AND date < %u", guid, HONORABLE, dateBegin, dateEnd);
             if (queryResult2)
                 kills = queryResult2->Fetch()->GetUInt32();
 
@@ -3795,7 +3796,7 @@ void ObjectMgr::LoadStandingList(uint32 dateBegin)
 void ObjectMgr::LoadStandingList()
 {
 
-    uint32 LastWeekBegin = sWorld.GetDateLastMaintenanceDay() - 7;
+    uint32 LastWeekBegin = MaNGOS::Honor::ShiftHonorDate(sWorld.GetDateLastMaintenanceDay(), -7);
     LoadStandingList(LastWeekBegin);
 
     // distribution of RP earning without flushing table
@@ -3810,41 +3811,47 @@ void ObjectMgr::LoadStandingList()
 void ObjectMgr::FlushRankPoints(uint32 dateTop)
 {
     // FLUSH CP
-    auto queryResult = CharacterDatabase.PQuery("SELECT date FROM character_honor_cp WHERE TYPE = %u AND date <= %u GROUP BY date ORDER BY date DESC", HONORABLE, dateTop);
+    uint32 const retainedBegin = MaNGOS::Honor::ShiftHonorDate(dateTop, -7);
+    auto queryResult = CharacterDatabase.PQuery("SELECT date FROM character_honor_cp WHERE TYPE = %u AND date > 0 AND date < %u GROUP BY date ORDER BY date DESC", HONORABLE, dateTop);
     if (queryResult)
     {
         uint32 date;
         bool flush;
-        uint32 WeekBegin = dateTop - 7;
+        uint32 WeekBegin = retainedBegin;
         // search latest non-processed date if the server has been offline for different weeks
         do
         {
             date = queryResult->Fetch()->GetUInt32();
-            while (WeekBegin && date < WeekBegin)
+            if (!MaNGOS::Honor::ValidHonorDate(date))
             {
-                WeekBegin -= 7;
+                sLog.outError("Invalid honor date %u; skipping weekly RP distribution for that date.", date);
+                continue;
+            }
+            while (date < WeekBegin)
+            {
+                WeekBegin = MaNGOS::Honor::ShiftHonorDate(WeekBegin, -7);
             }
         }
         while (queryResult->NextRow());
 
         // start to flush from latest non-processed date to up
-        while (WeekBegin <= dateTop)
+        while (WeekBegin < dateTop)
         {
             LoadStandingList(WeekBegin);
 
-            flush = WeekBegin < dateTop - 7; // flush only with date < lastweek
+            flush = WeekBegin < retainedBegin; // flush only with date < lastweek
 
             DistributeRankPoints(ALLIANCE, WeekBegin, flush);
             DistributeRankPoints(HORDE, WeekBegin, flush);
 
-            WeekBegin += 7;
+            WeekBegin = MaNGOS::Honor::ShiftHonorDate(WeekBegin, 7);
         }
     }
 
     // FLUSH KILLS
     CharacterDatabase.BeginTransaction();
     // process only HK ( victim_type > 0 )
-    queryResult = CharacterDatabase.PQuery("SELECT guid,TYPE,COUNT(*) AS kills FROM character_honor_cp WHERE date <= %u AND victim_type>0 GROUP BY guid,type", dateTop - 7);
+    queryResult = CharacterDatabase.PQuery("SELECT guid,TYPE,COUNT(*) AS kills FROM character_honor_cp WHERE date < %u AND victim_type>0 GROUP BY guid,type", retainedBegin);
     if (queryResult)
     {
         uint32 guid, kills;
@@ -3866,7 +3873,7 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
     }
 
     // cleanin ALL cp before dateTop
-    CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE date <= %u", dateTop - 7);
+    CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE date < %u", retainedBegin);
     CharacterDatabase.CommitTransaction();
 
     sLog.outString();
@@ -3875,6 +3882,7 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
 
 void ObjectMgr::DistributeRankPoints(uint32 team, uint32 dateBegin, bool flush /*false*/)
 {
+    uint32 const dateEnd = MaNGOS::Honor::ShiftHonorDate(dateBegin, 7);
     float RP;
     uint32 HK;
 
@@ -3903,7 +3911,7 @@ void ObjectMgr::DistributeRankPoints(uint32 team, uint32 dateBegin, bool flush /
         if (flush)
         {
             CharacterDatabase.BeginTransaction();
-            CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE guid = %u AND TYPE = %u AND date BETWEEN %u AND %u", itr->guid, HONORABLE, dateBegin, dateBegin + 7);
+            CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE guid = %u AND TYPE = %u AND date >= %u AND date < %u", itr->guid, HONORABLE, dateBegin, dateEnd);
             CharacterDatabase.PExecute("UPDATE characters SET stored_honor_rating = %f , stored_honorable_kills = %u WHERE guid = %u", finiteAlways(RP + itr->rpEarning), HK + itr->honorKills, itr->guid);
             CharacterDatabase.CommitTransaction();
         }

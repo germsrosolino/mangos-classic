@@ -6595,11 +6595,11 @@ void Player::UpdateHonor()
 
     uint32 today = sWorld.GetDateToday();
 
-    uint32 yesterday     = today - 1;
+    uint32 yesterday     = MaNGOS::Honor::ShiftHonorDate(today, -1);
     uint32 thisWeekBegin = sWorld.GetDateLastMaintenanceDay();
-    uint32 thisWeekEnd   = thisWeekBegin + 7;
-    uint32 lastWeekBegin = thisWeekBegin - 7;
-    uint32 lastWeekEnd   = lastWeekBegin + 7;
+    uint32 thisWeekEnd   = MaNGOS::Honor::ShiftHonorDate(thisWeekBegin, 7);
+    uint32 lastWeekBegin = MaNGOS::Honor::ShiftHonorDate(thisWeekBegin, -7);
+    uint32 lastWeekEnd   = thisWeekBegin;
 
     DETAIL_LOG("PLAYER: UpdateHonor");
 
@@ -6625,7 +6625,7 @@ void Player::UpdateHonor()
                     yesterdayKills++;
                 yesterdayHonor += itr->honorPoints;
             }
-            if ((itr->date >= thisWeekBegin) && (itr->date <= thisWeekEnd))
+            if ((itr->date >= thisWeekBegin) && (itr->date < thisWeekEnd))
             {
                 if (itr->isKill)
                     thisWeekKills++;

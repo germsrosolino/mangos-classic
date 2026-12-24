@@ -25,6 +25,7 @@
 
 #include "Common.h"
 #include "Util/Timer.h"
+#include "Tools/HonorDate.h"
 #include "Globals/Locales.h"
 #include "Globals/SharedDefines.h"
 #include "Entities/Object.h"
@@ -458,14 +459,10 @@ class World
         tm* GetLocalTimeByTime(time_t now) const { return localtime(&now); }
         uint32 GetDateByLocalTime(tm* now) const { return ((uint32)(now->tm_year << 16) | (uint32)(now->tm_yday)); }
         uint32 GetDateToday() const {   return GetDateByLocalTime(GetLocalTimeByTime(m_gameTime)); }
-        uint32 GetDateThisWeekBegin() const {   return GetDateToday() - GetLocalTimeByTime(m_gameTime)->tm_wday; }
+        uint32 GetDateThisWeekBegin() const { return MaNGOS::Honor::HonorWeekBegin(GetDateToday(), 0); }
         uint32 GetDateLastMaintenanceDay() const
         {
-            uint32 today = GetDateToday();
-            uint32 mDay  = getConfig(CONFIG_UINT32_MAINTENANCE_DAY);
-            tm* date     = GetLocalTimeByTime(m_gameTime);
-            // formula to find last mDay of gregorian calendary
-            return today - ((date->tm_wday - mDay  + 7) % 7);
+            return MaNGOS::Honor::HonorWeekBegin(GetDateToday(), getConfig(CONFIG_UINT32_MAINTENANCE_DAY));
         }
 
         /// Get the maximum skill level a player can reach

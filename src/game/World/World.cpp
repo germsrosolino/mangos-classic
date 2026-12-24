@@ -2181,10 +2181,10 @@ void World::UpdateSessions(uint32 diff)
 void World::ServerMaintenanceStart()
 {
     uint32 LastWeekEnd    = GetDateLastMaintenanceDay();
-    m_NextMaintenanceDate   = LastWeekEnd + 7; // next maintenance begin
+    m_NextMaintenanceDate   = MaNGOS::Honor::ShiftHonorDate(LastWeekEnd, 7); // next maintenance begin
 
     if (m_NextMaintenanceDate <= GetDateToday())            // avoid loop in manually case, maybe useless
-        m_NextMaintenanceDate += 7;
+        m_NextMaintenanceDate = MaNGOS::Honor::ShiftHonorDate(m_NextMaintenanceDate, 7);
 
     // flushing rank points list ( standing must be reloaded after server maintenance )
     sObjectMgr.FlushRankPoints(LastWeekEnd);
@@ -2204,12 +2204,12 @@ void World::InitServerMaintenanceCheck()
     {
         DEBUG_LOG("Maintenance date not found in SavedVariables, reseting it now.");
         uint32 mDate = GetDateLastMaintenanceDay();
-        m_NextMaintenanceDate = mDate == GetDateToday() ?  mDate : mDate + 7;
+        m_NextMaintenanceDate = mDate == GetDateToday() ? mDate : MaNGOS::Honor::ShiftHonorDate(mDate, 7);
         CharacterDatabase.PExecute("INSERT INTO saved_variables (NextMaintenanceDate) VALUES ('" UI64FMTD "')", uint64(m_NextMaintenanceDate));
     }
     else
     {
-        m_NextMaintenanceDate = (*queryResult)[0].GetUInt64();
+        m_NextMaintenanceDate = MaNGOS::Honor::NormalizeNextHonorMaintenance((*queryResult)[0].GetUInt32(), GetDateToday(), getConfig(CONFIG_UINT32_MAINTENANCE_DAY));
     }
 
     if (m_NextMaintenanceDate <= GetDateToday())

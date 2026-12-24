@@ -38,10 +38,19 @@ int main()
     assert(ShiftHonorDate(date(2100, 364), 1) == date(2101, 0));
     assert(ShiftHonorDate(date(2000, 365), 1) == date(2001, 0));
     assert(ShiftHonorDate(date(2026, 367), 0) == date(2027, 2));
+    assert(NormalizeNextHonorMaintenance(date(2026, 367), date(2026, 364), 3) == date(2027, 2));
+    assert(NormalizeNextHonorMaintenance(date(2026, 65534), date(2027, 0), 3) == date(2026, 363));
     assert(ValidHonorDate(date(2026, 364)) && !ValidHonorDate(date(2026, 365)));
     assert(HonorWeekday(date(2027, 0)) == 5); // Friday
     assert(HonorWeekBegin(date(2027, 0), 3) == date(2026, 363)); // Wednesday Dec 30
     assert(HonorWeekBegin(date(2027, 5), 3) == date(2027, 5)); // Wednesday Jan 6
+    // The maintenance day belongs to the next interval, not both weeks.
+    auto cutoff = date(2027, 5);
+    auto previousBegin = ShiftHonorDate(cutoff, -7);
+    assert(previousBegin == date(2026, 363));
+    assert(date(2027, 0) >= previousBegin && date(2027, 0) < cutoff);
+    assert(!(date(2027, 5) < cutoff));
+    assert(ShiftHonorDate(previousBegin, 7) == cutoff);
 
     assert(IsAutonomousHonorAccount("RNDBOT165", "rndbot"));
     assert(!IsAutonomousHonorAccount("JEREMY", "rndbot"));
