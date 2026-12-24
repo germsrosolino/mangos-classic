@@ -31,6 +31,7 @@
 #include "Globals/ObjectMgr.h"
 #include "World/World.h"
 #include "Anticheat/Anticheat.hpp"
+#include "ForcedSpeedAck.h"
 
 void WorldSession::HandleMoveWorldportAckOpcode(WorldPacket& /*recv_data*/)
 {
@@ -432,6 +433,15 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
     recv_data >> movementInfo;
     recv_data >> newspeed;
 
+    // Reject malformed speeds before they can reach movement/anticheat state.
+    if (!MaNGOS::IsValidForcedSpeed(newspeed))
+    {
+        BASIC_LOG("Player %s from account id %u kicked for invalid reported movement speed (%.9g, %s)",
+            _player->GetName(), _player->GetSession()->GetAccountId(), double(newspeed), recv_data.GetOpcodeName());
+        _player->GetSession()->KickPlayer();
+        return;
+    }
+
     // we must inform the anticheat even if it is not for the mover, as it will affect pets
     m_anticheat->OrderAck(opcode, counter);
     /*----------------*/
@@ -478,11 +488,15 @@ void WorldSession::HandleForceSpeedChangeAckOpcodes(WorldPacket& recv_data)
     Unit* target = nullptr;
     if (itr != moveTypeVector.end())
     {
-        // FLT_EPSILON might end up not being enough for check vs client
-        if (std::fabs(newspeed - (itr->rate * baseMoveSpeed[force_move_type])) > FLT_EPSILON)
+        float const expectedSpeed = itr->rate * baseMoveSpeed[force_move_type];
+        // The client and server may round a legitimate speed differently.
+        // Compare a few adjacent float values rather than applying FLT_EPSILON
+        // (the spacing around 1.0f) as an absolute tolerance at every speed.
+        if (!MaNGOS::ForcedSpeedAckMatches(expectedSpeed, newspeed))
         {
-            BASIC_LOG("Player %s from account id %u kicked for incorrect speed (must be %f instead %f)",
-                _player->GetName(), _player->GetSession()->GetAccountId(), itr->rate * baseMoveSpeed[force_move_type], newspeed);
+            BASIC_LOG("Player %s from account id %u kicked for incorrect speed (must be %.9g instead %.9g, difference %.17g, %s)",
+                _player->GetName(), _player->GetSession()->GetAccountId(), double(expectedSpeed), double(newspeed),
+                double(newspeed) - double(expectedSpeed), recv_data.GetOpcodeName());
             _player->GetSession()->KickPlayer();
             return;
         }
