@@ -182,8 +182,20 @@ class Database
         bool BeginTransaction();
         bool CommitTransaction();
         bool RollbackTransaction();
-        // for sync transaction execution
+        // Synchronous immediate transaction execution (can overtake queued work).
         bool CommitTransactionDirect();
+
+        // World-thread APIs: wait for all earlier operations on the async
+        // connection to finish; returns their completion, not their success.
+        // Do not wait on a database worker or while holding locks it needs.
+        // Rejects an uncommitted transaction on the calling thread.
+        bool WaitForAsyncWrites();
+
+        // Consume and commit this thread's transaction in FIFO order, waiting
+        // for the SQL result. Before async startup this executes directly.
+        // False means commit was not confirmed, not necessarily rolled back if
+        // the connection was lost during COMMIT.
+        bool CommitTransactionOrdered();
 
         // PREPARED STATEMENT API
 

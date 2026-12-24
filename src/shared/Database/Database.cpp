@@ -358,7 +358,7 @@ bool Database::PExecute(const char* format, ...)
     int res = vsnprintf(szQuery, MAX_QUERY_LEN, format, ap);
     va_end(ap);
 
-    if (res == -1)
+    if (res < 0 || static_cast<size_t>(res) >= sizeof(szQuery))
     {
         sLog.outError("SQL Query truncated (and not execute) for format: %s", format);
         return false;
@@ -378,7 +378,7 @@ bool Database::DirectPExecute(const char* format, ...)
     int res = vsnprintf(szQuery, MAX_QUERY_LEN, format, ap);
     va_end(ap);
 
-    if (res == -1)
+    if (res < 0 || static_cast<size_t>(res) >= sizeof(szQuery))
     {
         sLog.outError("SQL Query truncated (and not execute) for format: %s", format);
         return false;
@@ -416,19 +416,38 @@ bool Database::CommitTransaction()
 
 bool Database::CommitTransactionDirect()
 {
-    if (!m_pAsyncConn)
+    if (!m_pAsyncConn || !m_currentTransaction.get())
         return false;
 
-    // check if we have pending transaction
+    // Execute synchronously and propagate the actual result.
+    std::unique_ptr<SqlTransaction> transaction(m_currentTransaction.release());
+    return transaction->Execute(m_pAsyncConn);
+}
+
+bool Database::WaitForAsyncWrites()
+{
+    if (!m_pAsyncConn || m_currentTransaction.get())
+        return false;
+
+    // At startup all normal transaction writes are synchronous.
+    if (!m_allowAsyncTransactions)
+        return true;
+
+    return m_threadBody && m_threadBody->DelayAndWait();
+}
+
+bool Database::CommitTransactionOrdered()
+{
     if (!m_currentTransaction.get())
         return false;
 
-    // directly execute SqlTransaction
-    auto const pTrans = m_currentTransaction.release();
-    pTrans->Execute(m_pAsyncConn);
-    delete pTrans;
+    if (!m_allowAsyncTransactions && m_pAsyncConn)
+        return CommitTransactionDirect();
 
-    return true;
+    // Consume the pending transaction even if the connection/worker cannot
+    // accept it. The caller can build a new transaction after handling failure.
+    std::unique_ptr<SqlTransaction> transaction(m_currentTransaction.release());
+    return m_pAsyncConn && m_threadBody && m_threadBody->DelayAndWait(std::move(transaction));
 }
 
 bool Database::RollbackTransaction()
