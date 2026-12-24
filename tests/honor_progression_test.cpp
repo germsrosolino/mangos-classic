@@ -1,4 +1,5 @@
 #include "Tools/HonorProgression.h"
+#include "Tools/HonorSettlement.h"
 
 #include <cassert>
 #include <cmath>
@@ -86,5 +87,53 @@ int main()
     for (unsigned i = 0; i < 300; ++i)
         rp = ApplyActivityHonorWeek(rp, {100000, 1000}, bot);
     assert(near(rp, 25000));
+    // Restart / settlement prototype: payment and kill archival are distinct.
+    // Only the newly completed week's CP contributes RP; retain its rows for
+    // "Last week" display. Next week archives its kills without paying twice.
+    const auto dec30 = date(2026, 363);
+    const auto jan1 = date(2027, 0);
+    const auto jan6 = date(2027, 5);
+    const auto jan13 = date(2027, 12);
+    const auto jan20 = date(2027, 19);
+    std::vector<HonorDay> days{{dec30, 4000, 10, 1}, {jan1, 8000, 20, 1}, {jan6, 6000, 15, 0}};
+    HonorLedgerState state;
+    auto first = PlanHonorSettlement(state, days, 0, jan6, 3, human);
+    assert(first && first->ledger.storedRP == 6000 && first->ledger.archivedHonorableKills == 0);
+    assert(first->archiveBefore == dec30 && first->ledger.highestVisualRank == 3);
+
+    auto repeated = PlanHonorSettlement(first->ledger, days, first->settledUntil, jan6, 3, human);
+    assert(repeated && repeated->ledger.storedRP == 6000 && repeated->ledger.archivedHonorableKills == 0);
+
+    auto second = PlanHonorSettlement(first->ledger, days, first->settledUntil, jan13, 3, human);
+    assert(second && near(second->ledger.storedRP, 8700));
+    assert(second->ledger.archivedHonorableKills == 30 && second->ledger.archivedDishonorableKills == 2);
+    // Model transactional DELETE date < archiveBefore.
+    days.erase(std::remove_if(days.begin(), days.end(), [&](HonorDay const& day) {
+        return day.date < second->archiveBefore;
+    }), days.end());
+
+    auto third = PlanHonorSettlement(second->ledger, days, second->settledUntil, jan20, 3, human);
+    assert(third && near(third->ledger.storedRP, 8700));
+    assert(third->ledger.archivedHonorableKills == 45 && third->ledger.archivedDishonorableKills == 2);
+    days.clear(); // prior days archived in the same transaction
+    auto restart = PlanHonorSettlement(third->ledger, days, third->settledUntil, jan20, 3, human);
+    assert(restart && near(restart->ledger.storedRP, 8700) && restart->ledger.archivedHonorableKills == 45);
+
+    // Offline catch-up processes only activity weeks, in chronological order.
+    // A DK-only week incurs no additional RP decay.
+    auto catchup = PlanHonorSettlement({10000, 4, 0, 0},
+        {{date(2027, 0), 8000, 20, 0}, {date(2026, 363), 4000, 10, 0},
+        {date(2027, 10), 0, 0, 1}, {date(2027, 19), 12000, 30, 0}},
+        dec30, date(2027, 26), 3, human);
+    assert(catchup && near(catchup->ledger.storedRP, 20725));
+    assert(catchup->ledger.archivedHonorableKills == 30 && catchup->ledger.archivedDishonorableKills == 1);
+
+    auto cappedBot = PlanHonorSettlement({65000, 14, 0, 0}, {}, 0, jan6, 3, bot);
+    assert(cappedBot && cappedBot->ledger.storedRP == 49999 && cappedBot->ledger.highestVisualRank == 11);
+    assert(!PlanHonorSettlement({}, {}, jan13, jan6, 3, human));
+    assert(!PlanHonorSettlement({}, {{date(2026, 400), 100, 15, 0}}, 0, jan6, 3, human));
+    assert(!PlanHonorSettlement({}, {}, jan1, jan6, 3, human));
+    assert(!PlanHonorSettlement({}, {}, 0, jan1, 3, human));
+
     std::cout << "Honor progression tests passed; default bot RP asymptote: " << rp << '\n';
 }
