@@ -3752,7 +3752,9 @@ void ObjectMgr::LoadStandingList(uint32 dateBegin)
     uint32 guid, kills, side;
 
     Field* fields = nullptr;
-    // this query create an ordered standing list
+    // Honor weeks use [dateBegin, dateEnd). SQL BETWEEN includes both endpoints,
+    // which put maintenance-day honor in both the closing and the new week.
+    // Use the same half-open interval for honor totals, kill counts and archival.
     auto queryResult = CharacterDatabase.PQuery("SELECT guid,SUM(honor) as honor_sum FROM character_honor_cp WHERE TYPE = %u AND date >= %u AND date < %u GROUP BY guid ORDER BY honor_sum DESC", HONORABLE, dateBegin, dateEnd);
     if (queryResult)
     {
@@ -3810,7 +3812,8 @@ void ObjectMgr::LoadStandingList()
 
 void ObjectMgr::FlushRankPoints(uint32 dateTop)
 {
-    // FLUSH CP
+    // dateTop is the first day of the current week, not the last day of the
+    // completed week. Keep the entire preceding week for the honor display.
     uint32 const retainedBegin = MaNGOS::Honor::ShiftHonorDate(dateTop, -7);
     auto queryResult = CharacterDatabase.PQuery("SELECT date FROM character_honor_cp WHERE TYPE = %u AND date > 0 AND date < %u GROUP BY date ORDER BY date DESC", HONORABLE, dateTop);
     if (queryResult)
@@ -3818,7 +3821,9 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
         uint32 date;
         bool flush;
         uint32 WeekBegin = retainedBegin;
-        // search latest non-processed date if the server has been offline for different weeks
+        // Find the earliest week with unprocessed honor after an extended
+        // shutdown. Packed honor dates are sortable, but subtracting seven
+        // directly would walk through non-calendar dates across New Year.
         do
         {
             date = queryResult->Fetch()->GetUInt32();
@@ -3834,12 +3839,15 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
         }
         while (queryResult->NextRow());
 
-        // start to flush from latest non-processed date to up
+        // Process completed weeks in chronological order. Never distribute
+        // points for the current week just because maintenance has started.
         while (WeekBegin < dateTop)
         {
             LoadStandingList(WeekBegin);
 
-            flush = WeekBegin < retainedBegin; // flush only with date < lastweek
+            // The last completed week still provides the standings preview;
+            // only earlier weeks are eligible for permanent archival here.
+            flush = WeekBegin < retainedBegin;
 
             DistributeRankPoints(ALLIANCE, WeekBegin, flush);
             DistributeRankPoints(HORDE, WeekBegin, flush);
@@ -3848,7 +3856,8 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
         }
     }
 
-    // FLUSH KILLS
+    // Archive only records strictly older than the retained week. Including
+    // retainedBegin would drop that week's first day from the honor display.
     CharacterDatabase.BeginTransaction();
     // process only HK ( victim_type > 0 )
     queryResult = CharacterDatabase.PQuery("SELECT guid,TYPE,COUNT(*) AS kills FROM character_honor_cp WHERE date < %u AND victim_type>0 GROUP BY guid,type", retainedBegin);
@@ -3872,7 +3881,7 @@ void ObjectMgr::FlushRankPoints(uint32 dateTop)
         while (queryResult->NextRow());
     }
 
-    // cleanin ALL cp before dateTop
+    // Delete exactly the date range whose lifetime kills were just archived.
     CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE date < %u", retainedBegin);
     CharacterDatabase.CommitTransaction();
 
@@ -3911,6 +3920,8 @@ void ObjectMgr::DistributeRankPoints(uint32 team, uint32 dateBegin, bool flush /
         if (flush)
         {
             CharacterDatabase.BeginTransaction();
+            // Match LoadStandingList's half-open range so deleting a completed
+            // week cannot consume the first day's honor of the following week.
             CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE guid = %u AND TYPE = %u AND date >= %u AND date < %u", itr->guid, HONORABLE, dateBegin, dateEnd);
             CharacterDatabase.PExecute("UPDATE characters SET stored_honor_rating = %f , stored_honorable_kills = %u WHERE guid = %u", finiteAlways(RP + itr->rpEarning), HK + itr->honorKills, itr->guid);
             CharacterDatabase.CommitTransaction();

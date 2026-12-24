@@ -6595,6 +6595,8 @@ void Player::UpdateHonor()
 
     uint32 today = sWorld.GetDateToday();
 
+    // Honor dates are packed year/day-of-year values. Use calendar-day shifts
+    // so yesterday and the weekly display remain correct across January 1.
     uint32 yesterday     = MaNGOS::Honor::ShiftHonorDate(today, -1);
     uint32 thisWeekBegin = sWorld.GetDateLastMaintenanceDay();
     uint32 thisWeekEnd   = MaNGOS::Honor::ShiftHonorDate(thisWeekBegin, 7);
@@ -6625,6 +6627,8 @@ void Player::UpdateHonor()
                     yesterdayKills++;
                 yesterdayHonor += itr->honorPoints;
             }
+            // Match the server's half-open standing ranges: honor earned on
+            // maintenance day belongs to the new week only.
             if ((itr->date >= thisWeekBegin) && (itr->date < thisWeekEnd))
             {
                 if (itr->isKill)

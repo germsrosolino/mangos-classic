@@ -42,7 +42,8 @@ namespace Honor
         return date && static_cast<int>(date & 0xffffu) < HonorDaysInYear(1900 + static_cast<int>(date >> 16));
     }
 
-    // Normalizes small existing year-end overflows in saved maintenance dates.
+    // Advance or rewind actual calendar days without changing the stored
+    // encoding. A zero offset also normalizes small legacy year-end overflows.
     inline std::uint32_t ShiftHonorDate(std::uint32_t date, int days)
     {
         int year = 1900 + static_cast<int>(date >> 16);

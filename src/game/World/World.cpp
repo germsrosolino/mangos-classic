@@ -2181,6 +2181,8 @@ void World::UpdateSessions(uint32 diff)
 void World::ServerMaintenanceStart()
 {
     uint32 LastWeekEnd    = GetDateLastMaintenanceDay();
+    // Advance by calendar days: adding seven to the packed date near
+    // December 31 would produce an invalid day-of-year in the old year.
     m_NextMaintenanceDate   = MaNGOS::Honor::ShiftHonorDate(LastWeekEnd, 7); // next maintenance begin
 
     if (m_NextMaintenanceDate <= GetDateToday())            // avoid loop in manually case, maybe useless
@@ -2209,6 +2211,8 @@ void World::InitServerMaintenanceCheck()
     }
     else
     {
+        // Repair maintenance dates persisted by the previous scheduler when
+        // it added a week across the year boundary without incrementing the year.
         m_NextMaintenanceDate = MaNGOS::Honor::NormalizeNextHonorMaintenance((*queryResult)[0].GetUInt32(), GetDateToday(), getConfig(CONFIG_UINT32_MAINTENANCE_DAY));
     }
 
