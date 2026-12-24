@@ -1,5 +1,5 @@
 # Activity-based honor progression — stage 1 (draft)
- 
+
 This is a tested **policy and settlement-calculation prototype**, plus a
 standalone correction for calendar-day/boundary arithmetic. The new progression
 policy is **not connected to server maintenance** in this stage. Installing this
@@ -102,7 +102,7 @@ by stage 1**. A math-only switch wired into DistributeRankPoints would be unsafe
 ## Stage 2 implementation contract
 
 Add an opt-in, restart-only config namespace (proposed names, not read in stage 1):
- 
+
     Honor.Progression.Enabled = 0
     Honor.Progression.RPPerHonor = 0.5
     Honor.Progression.PlayerWeeklyCap = 6000
