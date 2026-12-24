@@ -40,6 +40,7 @@
 #include "Entities/GossipDef.h"
 #include "Mails/Mail.h"
 #include "Tools/Formulas.h"
+#include "Tools/ActivityHonorMgr.h"
 #include "Grids/GridNotifiers.h"
 #include "Grids/GridNotifiersImpl.h"
 #include "Grids/CellImpl.h"
@@ -3801,9 +3802,13 @@ void ObjectMgr::LoadStandingList()
     uint32 LastWeekBegin = MaNGOS::Honor::ShiftHonorDate(sWorld.GetDateLastMaintenanceDay(), -7);
     LoadStandingList(LastWeekBegin);
 
-    // distribution of RP earning without flushing table
-    DistributeRankPoints(ALLIANCE, LastWeekBegin);
-    DistributeRankPoints(HORDE, LastWeekBegin);
+    // Activity mode settles RP directly into characters.stored_honor_rating.
+    // Retained CP standings still serve the UI but must never pay RP twice.
+    if (!MaNGOS::Honor::ActivityHonorEnabled())
+    {
+        DistributeRankPoints(ALLIANCE, LastWeekBegin);
+        DistributeRankPoints(HORDE, LastWeekBegin);
+    }
 
     sLog.outString();
     sLog.outString(">> Loaded %u Horde and %u Ally honor standing definitions", static_cast<uint32>(HordeHonorStandingList.size()), static_cast<uint32>(AllyHonorStandingList.size()));

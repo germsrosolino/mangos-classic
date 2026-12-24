@@ -40,6 +40,7 @@
 #include "Globals/ObjectMgr.h"
 #include "Globals/ObjectAccessor.h"
 #include "Tools/Formulas.h"
+#include "Tools/ActivityHonorMgr.h"
 #include "Groups/Group.h"
 #include "Guilds/Guild.h"
 #include "GMTickets/GMTicketMgr.h"
@@ -71,6 +72,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #define ZONE_UPDATE_INTERVAL (1*IN_MILLISECONDS)
 
@@ -6649,7 +6651,7 @@ void Player::UpdateHonor()
             if (itr->date == today)
                 today_dishonorableKills++;
 
-            if (itr->date > today)
+            if (!MaNGOS::Honor::ActivityHonorEnabled() && itr->date > today)
                 itr->state = HK_OLD;
         }
     }
@@ -6658,10 +6660,12 @@ void Player::UpdateHonor()
     SetHonorLastWeekStandingPos(sObjectMgr.GetHonorStandingPositionByGUID(GetGUIDLow(), GetTeam()));
 
     // RANK POINTS
-    std::optional<HonorStanding> standing = sObjectMgr.GetHonorStandingByGUID(GetGUIDLow(), GetTeam());
     float rankP = GetStoredHonor();
-    if (standing)
-        rankP += standing->rpEarning;
+    // In activity mode the latest award is already in stored RP. Last-week
+    // standings are informational and must never add a second preview award.
+    if (!MaNGOS::Honor::ActivityHonorEnabled())
+        if (std::optional<HonorStanding> standing = sObjectMgr.GetHonorStandingByGUID(GetGUIDLow(), GetTeam()))
+            rankP += standing->rpEarning;
 
     SetRankPoints(rankP);
 
@@ -6827,7 +6831,8 @@ bool Player::AddHonorCP(float honor, uint8 type, Unit* victim)
     {
         // DK penalties are subtracted from your RP score immediately
         // and are not included in weekly adjustment
-        float RP = GetRankPoints() > CP.honorPoints ? GetRankPoints() - CP.honorPoints : 0; // remove this check to have negative ranks
+        float rating = MaNGOS::Honor::ActivityHonorEnabled() ? GetStoredHonor() : GetRankPoints();
+        float RP = rating > CP.honorPoints ? rating - CP.honorPoints : 0; // remove this check to have negative ranks
         SetStoredHonor(RP);
     }
 
@@ -14260,7 +14265,16 @@ bool Player::LoadFromDB(ObjectGuid guid, SqlQueryHolder* holder)
     m_stored_dishonorableKills = fields[41].GetUInt32();
     m_stored_honorableKills    = fields[42].GetUInt32();
 
-    _LoadHonorCP(holder->GetResult(PLAYER_LOGIN_QUERY_LOADHONORCP));
+    if (MaNGOS::Honor::ActivityHonorEnabled())
+    {
+        // A queued login holder may predate weekly settlement. Refresh the
+        // authoritative honor fields and retained CP together before this
+        // character becomes live; a stale holder must never restore old RP.
+        if (!_LoadActivityHonor())
+            return false;
+    }
+    else
+        _LoadHonorCP(holder->GetResult(PLAYER_LOGIN_QUERY_LOADHONORCP));
 
     _LoadBoundInstances(holder->GetResult(PLAYER_LOGIN_QUERY_LOADBOUNDINSTANCES));
 
@@ -15059,6 +15073,114 @@ void Player::_LoadHonorCP(std::unique_ptr<QueryResult> queryResult)
     }
 }
 
+bool Player::_LoadActivityHonor()
+{
+    // LEFT JOIN returns the character even with no CP. A null result is a
+    // load error, not an empty honor history.
+    auto result = CharacterDatabase.PQuery(
+        "SELECT c.honor_highest_rank,c.stored_honor_rating,c.stored_honorable_kills,"
+        "c.stored_dishonorable_kills,h.victim_type,h.victim,h.honor,h.date,h.type"
+        " FROM characters c LEFT JOIN character_honor_cp h ON h.guid=c.guid"
+        " WHERE c.guid=%u AND c.account=%u", GetGUIDLow(), GetSession()->GetAccountId());
+    if (!result)
+        return false;
+    Field* first = result->Fetch();
+    uint32 highest = first[0].GetUInt32();
+    float rp = first[1].GetFloat();
+    if (highest >= HONOR_RANK_COUNT || !std::isfinite(rp))
+        return false;
+    MaNGOS::Honor::InitRankInfo(m_highest_rank);
+    m_highest_rank.rank = uint8(highest);
+    m_highest_rank = MaNGOS::Honor::CalculateRankInfo(m_highest_rank);
+    m_stored_honor = rp;
+    m_stored_honorableKills = first[2].GetUInt32();
+    m_stored_dishonorableKills = first[3].GetUInt32();
+    m_honorCP.clear();
+    do
+    {
+        Field* fields = result->Fetch();
+        if (fields[4].IsNULL())
+            continue;
+        HonorCP cp;
+        cp.victimType = fields[4].GetUInt8();
+        cp.victimID = fields[5].GetUInt32();
+        cp.honorPoints = fields[6].GetFloat();
+        cp.date = fields[7].GetUInt32();
+        cp.type = fields[8].GetUInt8();
+        cp.state = HK_UNCHANGED;
+        cp.isKill = isKill(cp.victimType);
+        if (!MaNGOS::Honor::ValidHonorDate(cp.date) || !std::isfinite(cp.honorPoints))
+            return false;
+        m_honorCP.push_back(cp);
+    }
+    while (result->NextRow());
+    return true;
+}
+
+bool Player::QueueActivityHonorSnapshot() const
+{
+    if (!std::isfinite(m_stored_honor) || m_highest_rank.rank >= HONOR_RANK_COUNT)
+        return false;
+    if (!CharacterDatabase.PExecute(
+        "UPDATE characters SET stored_honor_rating=%.9g,honor_highest_rank=%u,"
+        "stored_honorable_kills=%u,stored_dishonorable_kills=%u WHERE guid=%u",
+        double(m_stored_honor), uint32(m_highest_rank.rank),
+        m_stored_honorableKills, m_stored_dishonorableKills, GetGUIDLow()) ||
+        !CharacterDatabase.PExecute("DELETE FROM character_honor_cp WHERE guid=%u", GetGUIDLow()))
+        return false;
+
+    // Batch rows to keep weekly snapshots and honor-bearing autosaves from
+    // issuing a separate SQL round trip for every retained kill.
+    char const* const prefix = "INSERT INTO character_honor_cp (guid,victim_type,victim,honor,date,type) VALUES ";
+    std::string batch = prefix;
+    unsigned rows = 0;
+    for (HonorCP const& cp : m_honorCP)
+    {
+        if (cp.state == HK_DELETED)
+            continue;
+        // In activity mode only a committed settlement removes older rows;
+        // an unexpected state/date aborts snapshot rather than dropping honor.
+        if ((cp.state != HK_NEW && cp.state != HK_UNCHANGED) || !MaNGOS::Honor::ValidHonorDate(cp.date) ||
+            !std::isfinite(cp.honorPoints) || (cp.type != HONORABLE && cp.type != DISHONORABLE))
+            return false;
+        char values[128];
+        int written = std::snprintf(values, sizeof(values), "(%u,%u,%u,%.9g,%u,%u)",
+            GetGUIDLow(), uint32(cp.victimType), cp.victimID, double(cp.honorPoints), cp.date, uint32(cp.type));
+        if (written < 0 || size_t(written) >= sizeof(values))
+            return false;
+        if (rows)
+            batch += ',';
+        batch += values;
+        if (++rows == 128)
+        {
+            if (!CharacterDatabase.Execute(batch.c_str()))
+                return false;
+            batch = prefix;
+            rows = 0;
+        }
+    }
+    return !rows || CharacterDatabase.Execute(batch.c_str());
+}
+
+void Player::MarkActivityHonorSnapshotSaved()
+{
+    m_honorCP.remove_if([](HonorCP const& cp) { return cp.state == HK_DELETED; });
+    for (HonorCP& cp : m_honorCP)
+        cp.state = HK_UNCHANGED;
+}
+
+void Player::ApplyActivityHonorSettlement(float rp, uint32 highestRank, uint32 hk, uint32 dk, uint32 archiveBefore)
+{
+    SetStoredHonor(rp);
+    SetHonorStoredKills(hk, true);
+    SetHonorStoredKills(dk, false);
+    MaNGOS::Honor::InitRankInfo(m_highest_rank);
+    m_highest_rank.rank = uint8(highestRank);
+    m_highest_rank = MaNGOS::Honor::CalculateRankInfo(m_highest_rank);
+    m_honorCP.remove_if([archiveBefore](HonorCP const& cp) { return cp.date < archiveBefore; });
+    MarkActivityHonorSnapshotSaved();
+}
+
 void Player::_LoadItemLoot(std::unique_ptr<QueryResult> queryResult)
 {
     // QueryResult *result = CharacterDatabase.PQuery("SELECT guid,itemid,amount,property FROM item_loot WHERE guid = '%u'", GetGUIDLow());
@@ -15697,7 +15819,11 @@ void Player::SaveToDB()
     DEBUG_FILTER_LOG(LOG_FILTER_PLAYER_STATS, "The value of player %s at save: ", m_name.c_str());
     outDebugStatsValues();
 
-    CharacterDatabase.BeginTransaction();
+    if (!CharacterDatabase.BeginTransaction())
+    {
+        sLog.outError("Could not begin character save for %u.", GetGUIDLow());
+        return;
+    }
 
     UpdateHonor();
 
@@ -15845,6 +15971,19 @@ void Player::SaveToDB()
 
     uberInsert.Execute();
 
+    bool const activityHonor = MaNGOS::Honor::ActivityHonorEnabled();
+    bool const pendingHonor = activityHonor && std::any_of(m_honorCP.begin(), m_honorCP.end(),
+        [](HonorCP const& cp) { return cp.state == HK_NEW; });
+    // Don't mark CP saved until the transaction confirms success. Retrying
+    // the complete snapshot (delete + insert), rather than inserting only
+    // HK_NEW, is safe even if a previous COMMIT response was lost.
+    if (pendingHonor && !QueueActivityHonorSnapshot())
+    {
+        CharacterDatabase.RollbackTransaction();
+        sLog.outError("Activity honor: could not queue honor snapshot for character %u.", GetGUIDLow());
+        return;
+    }
+
     if (m_mailsUpdated)                                     // save mails only when needed
         _SaveMail();
 
@@ -15859,10 +15998,19 @@ void Player::SaveToDB()
     _SaveSkills();
     _SaveNewInstanceIdTimer();
     m_reputationMgr.SaveToDB();
-    _SaveHonorCP();
+    if (!activityHonor)
+        _SaveHonorCP();
     GetSession()->SaveTutorialsData();                      // changed only while character in game
 
-    CharacterDatabase.CommitTransaction();
+    if (pendingHonor)
+    {
+        if (CharacterDatabase.CommitTransactionOrdered())
+            MarkActivityHonorSnapshotSaved();
+        else
+            sLog.outError("Activity honor: character %u save could not be confirmed; pending CP retained for retry.", GetGUIDLow());
+    }
+    else
+        CharacterDatabase.CommitTransaction();
 
     // check if stats should only be saved on logout
     // save stats can be out of transaction

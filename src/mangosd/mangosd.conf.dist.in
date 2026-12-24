@@ -607,6 +607,26 @@ LogColors = ""
 #        range (0..6): 0 is the first day of the week (normally sunday), 6 is the latest
 #        Default: 3 (Wednesday in EU)
 #
+#    Honor.Progression.Enabled
+#        Opt in to population-independent weekly rank points (restart only).
+#        Requires the explicit activity honor database cutover; see
+#        docs/activity-honor-progression.md. Do not disable on a settled DB.
+#        Default: 0 (original relative standings).
+#
+#    Honor.Progression.RPPerHonor
+#        RP awarded per earned honorable contribution point, before weekly cap.
+#    Honor.Progression.PlayerWeeklyCap / BotWeeklyCap
+#        Maximum RP earned per active week. Bot cap must be less than player cap.
+#    Honor.Progression.PlayerDecay / BotDecay
+#        Active-week fraction of existing RP removed; zero-honor weeks do not decay.
+#    Honor.Progression.PlayerDecayEarnedCap
+#        Human decay may not exceed this fraction of earned RP.
+#    Honor.Progression.BotMaxRank
+#        Maximum current and historical visual rank allowed for autonomous bots.
+#    Honor.Progression.BotAccountPrefix
+#        Reserved, literal realmd username prefix for autonomous bot accounts.
+#        Match AiPlayerbot.RandomBotAccountPrefix in the Playerbots configuration.
+#
 #    InstantLogout
 #        Enable or disable instant logout for security level (0..4) or high (NOT in combat/while dueling/while falling)
 #        Default: 1 (Mods/GMs/Admins)
@@ -844,6 +864,15 @@ MaxHonorPoints = 75000
 StartHonorPoints = 0
 MinHonorKills = 15
 MaintenanceDay = 3
+Honor.Progression.Enabled = 0
+Honor.Progression.RPPerHonor = 0.5
+Honor.Progression.PlayerWeeklyCap = 6000
+Honor.Progression.BotWeeklyCap = 5000
+Honor.Progression.PlayerDecay = 0.05
+Honor.Progression.PlayerDecayEarnedCap = 0.5
+Honor.Progression.BotDecay = 0.20
+Honor.Progression.BotMaxRank = 11
+Honor.Progression.BotAccountPrefix = RNDBOT
 InstantLogout = 1
 DisableWaterBreath = 4
 AlwaysShowQuestGreeting = 0

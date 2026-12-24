@@ -1,10 +1,10 @@
-# Activity-based honor progression — stage 1 (draft)
+# Activity-based honor progression — integration candidate
 
-This is a tested **policy and settlement-calculation prototype**, plus a
-standalone correction for calendar-day/boundary arithmetic. The new progression
-policy is **not connected to server maintenance** in this stage. Installing this
-branch does not activate population-independent progression. No live database
-operations or configuration changes are part of this stage.
+This branch includes the population-independent policy, calendar fixes, and
+the server-side weekly settlement adapter. The mode is **opt-in and requires
+explicit database cutover**. It is an integration candidate, not yet validated
+by a full core build or real MariaDB/server run. No live database operation,
+merge, or deployment is part of this branch's development.
 
 ## Agreed policy and provisional parameters
 
@@ -65,7 +65,7 @@ classify by AI control status, online status, character GUID, or group membershi
 a user-owned alt temporarily under bot control is still human-owned. If account
 classification cannot be resolved, fail without advancing the payment marker.
 
-## Findings in current runtime code
+## Findings in the original runtime code
 
 - Formulas.h derives the RP distribution from rounded percentile slots. The
   highest 0.2% bracket gets zero slots below 250 eligible faction participants.
@@ -77,7 +77,7 @@ classification cannot be resolved, fail without advancing the payment marker.
 - Weekly SELECT/DELETE ranges overlapped on maintenance day, and last week's
   first day could be archived early. The encoded date is sortable, not a linear
   integer day, so arithmetic plus/minus seven failed across New Year.
-  This stage corrects those range/date calculations without changing the stored
+  The calendar fix corrects those range/date calculations without changing the stored
   date representation.
 - ObjectMgr::FlushRankPoints queues asynchronous SQL writes then
   World::ServerMaintenanceStart saves currently logged-in sessions with stale
@@ -96,12 +96,14 @@ classification cannot be resolved, fail without advancing the payment marker.
   after it. Refresh the authoritative honor fields and retained rows for such
   a login or use a generation check.
 
-The existing non-calendar RP lifecycle issues are intentionally **not changed
-by stage 1**. A math-only switch wired into DistributeRankPoints would be unsafe.
+With activity mode enabled, the runtime bypasses legacy RP distribution and
+preview arithmetic. The legacy mode remains available for databases which
+have not been opted into activity progression; its historical non-calendar
+rank-accounting issues are not repaired by this change.
 
-## Stage 2 implementation contract
+## Configuration and database cutover
 
-Add an opt-in, restart-only config namespace (proposed names, not read in stage 1):
+The following opt-in, restart-only settings are implemented in mangosd.conf:
 
     Honor.Progression.Enabled = 0
     Honor.Progression.RPPerHonor = 0.5
@@ -113,46 +115,76 @@ Add an opt-in, restart-only config namespace (proposed names, not read in stage 
     Honor.Progression.BotMaxRank = 11
     Honor.Progression.BotAccountPrefix = RNDBOT
 
-Require positive/finite validated rates, sensible caps, legal rank and nonempty
-prefix. Do not silently switch back to legacy mode on an already-settled DB.
-Changing MaintenanceDay after activation requires explicit boundary migration.
+The loader validates finite rates, caps, rank and a nonempty reserved
+account prefix. Human and bot ownership comes from persistent realmd account
+usernames, not whether a character is under AI control. MinHonorKills and
+MaintenanceDay are restart-only while the activity mode is enabled. The
+configured MaintenanceDay must match the durable marker.
 
-Use a small additive character database table containing a single exclusive
-`settled_until` honor date marker. This is a proposed schema, not an applied
-migration or currently executed SQL. No existing rank table rebuild is needed.
-Keep rank points authoritative in characters.stored_honor_rating. Keep last
-week CP records only to serve Last week stats until they age out; do not add a
-preview earning on top of the authoritative stored RP in the activity mode.
+### Before first activation
 
-1. At cutover, stop the server gracefully, back up the character DB, make a
-   read-only report of retained honor dates/points and stored RP, then confirm
-   migration boundaries against that report. In legacy semantics, the most
-   recent retained completed week has not been reflected in stored RP. For
-   first activation only, initialize the marker to zero and settle retained
-   completed CP once *if inspection confirms it is unpaid*. Never recompute
-   history from missing CP, and do not auto-repair already inflated historical
-   RP without separate data review. Current open-week rows remain unprocessed.
-2. At weekly settlement, drain prior async character writes in FIFO order on
-   the DB worker (promise/barrier operation), then persist pending honor rows
-   for all online character objects, including bots and teleporting characters.
-   This happens on the world thread after map workers have joined, not on the
-   DB worker itself. Confirm transaction success; retain pending memory state
-   on failure. Use a real success-returning ordered commit.
-3. Load account classifications, stored rank and retained per-day CP aggregates.
-   Count actual honorable/dishonorable kills by victim_type as Player::isKill
-   does; honor bonuses count as CP only. Refuse unknown account or invalid date.
-   Call PlanHonorSettlement per character, including existing bots with RP
-   above ceiling. Catch up fully closed weeks in chronological order; no
-   missing/inactive week generates decay.
-4. Atomically update all changed characters' stored RP, highest rank and
-   archival kill counters, delete rows strictly before archiveBefore, and move
-   the shared settled_until marker to dateTop. A failed transaction advances
-   nothing. A retried committed boundary pays nothing twice. Refresh all online
-   objects' authoritative rank, highest rank, archived counters and retained
-   CP state immediately after successful commit, before normal saves resume.
-   Ensure stale login holder snapshots cannot overwrite the settled state.
-5. Keep last-week standings as informational only. Continue normal PvP honor
-   generation and bot BG behavior independently of RP earning and rank caps.
+1. Stop the server gracefully and make a verified backup of the character DB.
+   The known-good image alone is not a sufficient rollback after settlement:
+   the legacy implementation would treat already-paid retained CP as a preview
+   and could pay it again. Restore the pre-cutover character backup if reverting
+   to the legacy binary; reconcile any intervening gameplay separately.
+2. Inspect a read-only report of retained dated honor and stored RP. In standard
+   legacy semantics, the most recent completed retained week is unpaid in
+   stored RP. Do not assume this if maintenance was manually run or a DK
+   penalty baked a legacy preview into stored RP. Never recreate missing honor.
+3. Apply the additive `sql/custom/activity_honor_progression.sql` to the
+   characters database (creates the singleton table but does not initialize a
+   marker). After reviewing the cutover data, explicitly insert its one row.
+   For an unpaid retained history and Wednesday maintenance:
+
+       INSERT INTO honor_progression_state (id, settled_until, maintenance_day)
+       VALUES (1, 0, 3);
+
+   Zero intentionally authorizes settlement of any retained completed weeks.
+   If inspection establishes the retained completed weeks were already paid,
+   use the verified exclusive paid boundary instead. Do not use REPLACE,
+   UPSERT, or reset an existing marker. The migration is MariaDB/MySQL only;
+   characters, character_honor_cp and honor_progression_state must use InnoDB.
+4. Set Honor.Progression.Enabled = 1, verify the reserved bot account prefix
+   matches Playerbots and restart. Initialization settles any completed
+   unpaid CP before logins, even if the legacy scheduler is not due.
+   If current data is ambiguous, do not initialize the marker or enable
+   the mode until the discrepancy is reviewed.
+
+### Runtime settlement
+
+1. After map workers join, drain earlier asynchronous character writes using
+   the synchronous FIFO barrier. This guarantees ordering, not successful
+   execution of every previously queued legacy write.
+2. Snapshot all registered live players (including autonomous and teleporting
+   players): replace their complete retained CP rows and write the authoritative
+   in-memory rank metadata in one ordered transaction. This recovers pending
+   honor not yet saved and is safe to repeat. Do not mark CP saved until
+   commit; retry the complete snapshot if the COMMIT result is ambiguous.
+   Activity-mode ordinary saves with new CP use the same idempotent snapshot
+   and ordered commit. Failed ordinary saves retain the pending CP for retry.
+   As with the original server, a process failure or disconnect before a
+   successful character save can still lose unsaved gameplay.
+3. Read persistent account classifications and character ledgers; aggregate
+   honor by day using actual player/unit victim types for kill eligibility.
+   Unknown accounts with rank or completed honor, invalid dates and orphaned
+   honor are settlement errors, not reasons to skip or erase data silently.
+   Call PlanHonorSettlement, processing only completed unpaid weeks.
+4. Atomically update changed ranks and lifetime kills, delete rows strictly
+   before the preceding completed week, and update the singleton exclusive
+   marker. This assumes a single world-server writer to that character DB;
+   don't modify marker or honor rows out of band while the server is running.
+   The scheduler is advanced only after a confirmed settlement. Reread the
+   marker after an attempted transaction (including failed COMMIT responses).
+   If it indicates the boundary committed, apply exactly that committed
+   plan to online objects; if it indicates the old boundary, retry later.
+   If outcome is unknowable, fail-stop without running stale character saves.
+5. Immediately refresh online current/highest rank, archived HK/DK and retained
+   CP from the committed plan before returning to the world loop. In activity
+   mode login uses a fresh joined honor query rather than the async login
+   holder's potentially pre-settlement honor snapshot. Last-week standings are
+   informational only; DKs spend authoritative stored RP. Queues and ordinary
+   honor generation are unchanged.
 
 An existing bot over the configured rank ceiling will have current and highest
 rank reduced only on activation or the relevant maintenance settlement, to
@@ -170,12 +202,26 @@ The standalone tests exercise conversion, caps, zero-honor weeks, eligibility,
 bot/human policy, simulated progression, literal prefix matching, leap years
 and year rollover, half-open maintenance windows, multi-week offline catch-up,
 retained CP on restart, idempotent RP payment and exact-once HK archival in the
-pure planner. The marker contract is modeled in memory, **not** validated
-against a real MariaDB transaction here.
+pure planner. The SQL worker primitives also have an independent test:
 
-Before the new mode can ship, confirm full ARM64 compilation, transactional
-failure/retry and stale-save/login behavior on a scratch database, maintenance
-with online autonomous bots and pending kills, offline catch-up and restarts,
-legacy cutover report, no ordinary HK loss/duplication, rank/UI persistence,
-and unchanged bot BG queues. No production database or game client is required
-for initial isolated integration tests.
+    g++ -std=c++17 -Wall -Wextra -Werror -pedantic -pthread -Isrc/shared tests/sql_operation_control_test.cpp -o /tmp/sql-operation-test
+    /tmp/sql-operation-test
+
+The settlement adapter can be compiled against an isolated SQLite fixture
+(requires SQLite development headers and library; the fixture stubs core
+objects, MySQL metadata queries, and the online snapshot interface):
+
+    g++ -std=c++17 -Wall -Wextra -Werror -pedantic -Itests/activity_honor_fixture -Isrc/game tests/activity_honor_db_test.cpp src/game/Tools/ActivityHonorMgr.cpp -lsqlite3 -o /tmp/activity-honor-db-test
+    /tmp/activity-honor-db-test
+
+This exercises the actual adapter's SQL transaction sequence, failure at the
+marker after earlier writes, rollback, ambiguous COMMIT acknowledgement,
+online refresh, retained CP, repeat settlement, restart marker reload, and
+year rollover against scratch rows. It does not exercise the full Player or
+World binary, the MariaDB driver, or real thread/login scheduling.
+
+**Required before deployment:** full ARM64 core/server compile; real MariaDB
+scratch cutover and transactional rollback/retry; stale-save/login behavior;
+online bots and pending kills; logout/relogin persistence; offline catch-up;
+no ordinary HK loss/duplication; rank/UI persistence; unchanged bot BG queues.
+Do not enable or deploy merely because standalone tests pass.

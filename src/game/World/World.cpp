@@ -61,6 +61,7 @@
 #include "GMTickets/GMTicketMgr.h"
 #include "Util/Util.h"
 #include "Tools/CharacterDatabaseCleaner.h"
+#include "Tools/ActivityHonorMgr.h"
 #include "Entities/CreatureLinkingMgr.h"
 #include "Weather/Weather.h"
 #include "Cinematics/CinematicMgr.h"
@@ -557,9 +558,11 @@ void World::LoadConfigSettings(bool reload)
 
     setConfigMinMax(CONFIG_UINT32_START_HONOR_POINTS, "StartHonorPoints", 0, 0, getConfig(CONFIG_UINT32_MAX_HONOR_POINTS));
 
-    setConfigMin(CONFIG_UINT32_MIN_HONOR_KILLS, "MinHonorKills", HONOR_STANDING_MIN_KILL, 1);
+    if (!MaNGOS::Honor::ActivityHonorEnabled() || configNoReload(reload, CONFIG_UINT32_MIN_HONOR_KILLS, "MinHonorKills", HONOR_STANDING_MIN_KILL))
+        setConfigMin(CONFIG_UINT32_MIN_HONOR_KILLS, "MinHonorKills", HONOR_STANDING_MIN_KILL, 1);
 
-    setConfigMinMax(CONFIG_UINT32_MAINTENANCE_DAY, "MaintenanceDay", 4, 0, 6);
+    if (!MaNGOS::Honor::ActivityHonorEnabled() || configNoReload(reload, CONFIG_UINT32_MAINTENANCE_DAY, "MaintenanceDay", 4))
+        setConfigMinMax(CONFIG_UINT32_MAINTENANCE_DAY, "MaintenanceDay", 4, 0, 6);
 
     setConfig(CONFIG_BOOL_ALWAYS_SHOW_QUEST_GREETING, "AlwaysShowQuestGreeting", false);
 
@@ -2181,6 +2184,13 @@ void World::UpdateSessions(uint32 diff)
 void World::ServerMaintenanceStart()
 {
     uint32 LastWeekEnd    = GetDateLastMaintenanceDay();
+    if (MaNGOS::Honor::ActivityHonorEnabled())
+    {
+        // Never advance the scheduler after a failed settlement. Startup
+        // checks the authoritative marker, so a crash cannot pay twice.
+        if (!MaNGOS::Honor::SettleActivityHonor(LastWeekEnd))
+            return;
+    }
     // Advance by calendar days: adding seven to the packed date near
     // December 31 would produce an invalid day-of-year in the old year.
     m_NextMaintenanceDate   = MaNGOS::Honor::ShiftHonorDate(LastWeekEnd, 7); // next maintenance begin
@@ -2189,18 +2199,24 @@ void World::ServerMaintenanceStart()
         m_NextMaintenanceDate = MaNGOS::Honor::ShiftHonorDate(m_NextMaintenanceDate, 7);
 
     // flushing rank points list ( standing must be reloaded after server maintenance )
-    sObjectMgr.FlushRankPoints(LastWeekEnd);
+    if (!MaNGOS::Honor::ActivityHonorEnabled())
+    {
+        sObjectMgr.FlushRankPoints(LastWeekEnd);
 
-    // save and update all online players
-    for (SessionMap::iterator itr = m_sessions.begin(); itr != m_sessions.end(); ++itr)
-        if (itr->second->GetPlayer() && itr->second->GetPlayer()->IsInWorld())
-            itr->second->GetPlayer()->SaveToDB();
+        // Legacy behavior only. Activity settlement already persisted and
+        // refreshed all live character objects, including autonomous bots.
+        for (SessionMap::iterator itr = m_sessions.begin(); itr != m_sessions.end(); ++itr)
+            if (itr->second->GetPlayer() && itr->second->GetPlayer()->IsInWorld())
+                itr->second->GetPlayer()->SaveToDB();
+    }
 
     CharacterDatabase.PExecute("UPDATE saved_variables SET NextMaintenanceDate = '" UI64FMTD "'", uint64(m_NextMaintenanceDate));
 }
 
 void World::InitServerMaintenanceCheck()
 {
+    if (!MaNGOS::Honor::InitializeActivityHonor(getConfig(CONFIG_UINT32_MAINTENANCE_DAY), getConfig(CONFIG_UINT32_MIN_HONOR_KILLS)))
+        exit(1);
     auto queryResult = CharacterDatabase.Query("SELECT NextMaintenanceDate FROM saved_variables");
     if (!queryResult)
     {
@@ -2216,7 +2232,16 @@ void World::InitServerMaintenanceCheck()
         m_NextMaintenanceDate = MaNGOS::Honor::NormalizeNextHonorMaintenance((*queryResult)[0].GetUInt32(), GetDateToday(), getConfig(CONFIG_UINT32_MAINTENANCE_DAY));
     }
 
-    if (m_NextMaintenanceDate <= GetDateToday())
+    // Activation may occur mid-week. Settle any unpaid completed week before
+    // accepting logins, even when the legacy scheduler is not yet due.
+    if (MaNGOS::Honor::ActivityHonorEnabled())
+    {
+        if (!MaNGOS::Honor::SettleActivityHonor(GetDateLastMaintenanceDay()))
+            exit(1);
+        m_NextMaintenanceDate = MaNGOS::Honor::ShiftHonorDate(GetDateLastMaintenanceDay(), 7);
+        CharacterDatabase.PExecute("UPDATE saved_variables SET NextMaintenanceDate = '%u'", m_NextMaintenanceDate);
+    }
+    else if (m_NextMaintenanceDate <= GetDateToday())
         ServerMaintenanceStart();
 
     DEBUG_LOG("Server maintenance check initialized.");
