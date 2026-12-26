@@ -27,6 +27,7 @@
 #include "Server/WorldSession.h"
 #include "Entities/UpdateMask.h"
 #include "Quests/QuestDef.h"
+#include "Quests/QuestPlayerbotPolicy.h"
 #include "Entities/GossipDef.h"
 #include "Entities/UpdateData.h"
 #include "Chat/Channel.h"
@@ -12302,6 +12303,9 @@ Quest const* Player::GetNextQuest(ObjectGuid guid, Quest const* pQuest) const
  */
 bool Player::CanSeeStartQuest(Quest const* pQuest) const
 {
+    if (!SatisfyQuestPlayerbot(pQuest->GetQuestId(), false))
+        return false;
+
     if (SatisfyQuestClass(pQuest, false) && SatisfyQuestRace(pQuest, false) && SatisfyQuestSkill(pQuest, false) && SatisfyQuestCondition(pQuest, false) &&
             SatisfyQuestExclusiveGroup(pQuest, false) && SatisfyQuestReputation(pQuest, false) &&
             SatisfyQuestPreviousQuest(pQuest, false) && SatisfyQuestBreadcrumbQuest(pQuest, false) && SatisfyQuestDependentBreadcrumbQuests(pQuest, false) &&
@@ -12319,7 +12323,8 @@ bool Player::CanSeeStartQuest(Quest const* pQuest) const
 
 bool Player::CanTakeQuest(Quest const* pQuest, bool msg) const
 {
-    return SatisfyQuestStatus(pQuest, msg) && SatisfyQuestExclusiveGroup(pQuest, msg) &&
+    return SatisfyQuestPlayerbot(pQuest->GetQuestId(), msg) &&
+           SatisfyQuestStatus(pQuest, msg) && SatisfyQuestExclusiveGroup(pQuest, msg) &&
            SatisfyQuestClass(pQuest, msg) && SatisfyQuestRace(pQuest, msg) && SatisfyQuestLevel(pQuest, msg) &&
            SatisfyQuestSkill(pQuest, msg) && SatisfyQuestCondition(pQuest, msg) && SatisfyQuestReputation(pQuest, msg) &&
            SatisfyQuestPreviousQuest(pQuest, msg) && SatisfyQuestTimed(pQuest, msg) &&
@@ -12330,6 +12335,9 @@ bool Player::CanTakeQuest(Quest const* pQuest, bool msg) const
 
 bool Player::CanAddQuest(Quest const* pQuest, bool msg) const
 {
+    if (!SatisfyQuestPlayerbot(pQuest->GetQuestId(), msg))
+        return false;
+
     // a failed quest taken again keeps its quest log slot
     if (FindQuestSlot(pQuest->GetQuestId()) >= MAX_QUEST_LOG_SIZE && !SatisfyQuestLog(msg))
         return false;
@@ -12342,7 +12350,7 @@ bool Player::CanAddQuest(Quest const* pQuest, bool msg) const
 
 bool Player::CanCompleteQuest(uint32 quest_id) const
 {
-    if (!quest_id)
+    if (!quest_id || !SatisfyQuestPlayerbot(quest_id, false))
         return false;
 
     QuestStatusMap::const_iterator q_itr = mQuestStatus.find(quest_id);
@@ -12433,6 +12441,9 @@ bool Player::CanCompleteRepeatableQuest(Quest const* pQuest) const
 
 bool Player::CanRewardQuest(Quest const* pQuest, bool msg) const
 {
+    if (!SatisfyQuestPlayerbot(pQuest->GetQuestId(), msg))
+        return false;
+
     // not auto complete quest and not completed quest (only cheating case, then ignore without message)
     if (!pQuest->IsAutoComplete() && GetQuestStatus(pQuest->GetQuestId()) != QUEST_STATUS_COMPLETE)
         return false;
@@ -12516,6 +12527,10 @@ void Player::SendPetTameFailure(PetTameFailureReason reason) const
 void Player::AddQuest(Quest const* pQuest, Object* questGiver)
 {
     uint32 quest_id = pQuest->GetQuestId();
+
+    // Some playerbot paths add quests directly, bypassing CanTakeQuest.
+    if (!SatisfyQuestPlayerbot(quest_id, false))
+        return;
 
     // a failed quest taken again keeps its quest log slot, which SetQuestSlot below resets
     uint16 log_slot = FindQuestSlot(quest_id);
@@ -12639,7 +12654,7 @@ void Player::AddQuest(Quest const* pQuest, Object* questGiver)
 
 void Player::CompleteQuest(uint32 quest_id)
 {
-    if (quest_id)
+    if (quest_id && SatisfyQuestPlayerbot(quest_id, false))
     {
         SetQuestStatus(quest_id, QUEST_STATUS_COMPLETE);
 
@@ -12676,6 +12691,10 @@ void Player::IncompleteQuest(uint32 quest_id)
 void Player::RewardQuest(Quest const* pQuest, uint32 reward, Object* questGiver, bool announce)
 {
     uint32 quest_id = pQuest->GetQuestId();
+
+    // Guard direct callers before items, quest state or rewards are changed.
+    if (!SatisfyQuestPlayerbot(quest_id, false))
+        return;
 
     for (int i = 0; i < QUEST_ITEM_OBJECTIVES_COUNT; ++i)
     {
@@ -12925,6 +12944,25 @@ bool Player::SatisfyQuestSkill(Quest const* qInfo, bool msg) const
 
         return false;
     }
+
+    return true;
+}
+
+bool Player::SatisfyQuestPlayerbot(uint32 quest_id, bool msg) const
+{
+#ifdef ENABLE_PLAYERBOTS
+    if (!QuestPlayerbotPolicy::IsAllowed(quest_id, sWorld.getConfig(CONFIG_BOOL_QUEST_ALLOW_PLAYERBOT_BANG_GONG),
+            [this] { return isRealPlayer(); }))
+    {
+        if (msg)
+            SendCanTakeQuestResponse(INVALIDREASON_DONT_HAVE_REQ);
+
+        return false;
+    }
+#else
+    (void)quest_id;
+    (void)msg;
+#endif
 
     return true;
 }
@@ -13409,6 +13447,10 @@ bool Player::CanShareQuest(uint32 quest_id) const
 
 void Player::SetQuestStatus(uint32 quest_id, QuestStatus status)
 {
+    // Direct status setters must not bypass the playerbot quest policy.
+    if ((status == QUEST_STATUS_INCOMPLETE || status == QUEST_STATUS_COMPLETE) && !SatisfyQuestPlayerbot(quest_id, false))
+        return;
+
     if (sObjectMgr.GetQuestTemplate(quest_id))
     {
         QuestStatusData& q_status = mQuestStatus[quest_id];

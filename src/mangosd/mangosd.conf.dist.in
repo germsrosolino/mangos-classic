@@ -729,6 +729,13 @@ LogColors = ""
 #        Default: 0 (not allowed)
 #                 1 (allowed)
 #
+#    Quests.AllowPlayerbotBangGong
+#        Allows sessions controlled by playerbots to accept, complete and receive
+#        rewards for Bang a Gong! (8743), including triggering the Ten Hour War.
+#        Has no effect on war effort supply turn-ins or other quests.
+#        Default: 0 (only a real player can ring the gong)
+#                 1 (allow playerbots to ring the gong)
+#
 #    Group.OfflineLeaderDelay
 #        A grace period for an offline group leader to reconnect before tranfering leadership to a next suitable member of the group (in secs)
 #        Default: 300 (5 minutes)
@@ -893,6 +900,7 @@ Instance.DisableRelocate = 0
 Quests.LowLevelHideDiff = 5
 Quests.HighLevelHideDiff = 7
 Quests.IgnoreRaid = 0
+Quests.AllowPlayerbotBangGong = 0
 Group.OfflineLeaderDelay = 300
 Guild.EventLogRecordsCount = 100
 MirrorTimer.Fatigue.Max = 60

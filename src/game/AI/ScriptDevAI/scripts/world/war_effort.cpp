@@ -16,6 +16,7 @@
 
 #include "AI/ScriptDevAI/include/sc_common.h"
 #include "World/WorldState.h"
+#include "Quests/QuestPlayerbotPolicy.h"
 #include "AI/ScriptDevAI/scripts/kalimdor/world_kalimdor.h"
 #include "AI/ScriptDevAI/base/CombatAI.h"
 #include "Grids/GridNotifiers.h"
@@ -108,8 +109,6 @@ enum Quests
 
     QUEST_HORDE_MAGEWEAVE_BANDAGE_1 = 8607,
     QUEST_HORDE_MAGEWEAVE_BANDAGE_2 = 8608,
-
-    QUEST_BANG_A_GONG               = 8743,
 
     SAY_BANG_GONG                   = 11427,
     SAY_QIRAJI_BREAK                = 11432,
@@ -220,8 +219,13 @@ void SendBgNeutralToPlayer(int32 bcdEntry, Unit* target)
 
 bool QuestRewarded_war_effort(Player* player, GameObject* go, Quest const* quest)
 {
-    if (quest->GetQuestId() == QUEST_BANG_A_GONG)
+    if (quest->GetQuestId() == QuestPlayerbotPolicy::BangAGongQuestId)
     {
+        // Defense in depth: a bot must never start the war through this script
+        // when the playerbot gong restriction is enabled.
+        if (!player->SatisfyQuestPlayerbot(quest->GetQuestId(), false))
+            return true;
+
         if (sWorldState.GetAqPhase() == PHASE_3_GONG_TIME)
         {
             SendBgNeutralToPlayer(SAY_BANG_GONG, player);
