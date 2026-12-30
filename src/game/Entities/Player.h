@@ -1789,6 +1789,12 @@ class Player : public Unit
         void UpdateHonor();
         void ResetHonor();
         void ClearHonorInfo();
+        // Activity-mode maintenance, called on the quiescent world thread.
+        // Queue the snapshot inside the caller's transaction; mutate memory
+        // only after its durable commit has been confirmed.
+        bool QueueActivityHonorSnapshot() const;
+        void MarkActivityHonorSnapshotSaved();
+        void ApplyActivityHonorSettlement(float rp, uint32 highestRank, uint32 hk, uint32 dk, uint32 archiveBefore);
         bool RewardHonor(Unit* pVictim, uint32 groupsize);
         // Assume only Players and Units as kills
         // TYPEID_OBJECT used for CP from BG,quests etc.
@@ -2317,6 +2323,7 @@ class Player : public Unit
         void _LoadAuras(std::unique_ptr<QueryResult> queryResult, uint32 timediff);
         void _LoadBoundInstances(std::unique_ptr<QueryResult> queryResult);
         void _LoadHonorCP(std::unique_ptr<QueryResult> queryResult);
+        bool _LoadActivityHonor();
         void _LoadInventory(std::unique_ptr<QueryResult> queryResult, uint32 timediff);
         void _LoadItemLoot(std::unique_ptr<QueryResult> queryResult);
         void _LoadMails(std::unique_ptr<QueryResult> queryResult);

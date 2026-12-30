@@ -20,6 +20,7 @@
 #include "SqlDelayThread.h"
 #include "DatabaseEnv.h"
 #include "DatabaseImpl.h"
+#include "Database/SqlOperationControl.h"
 
 #include <cstdarg>
 
@@ -50,21 +51,13 @@ bool SqlTransaction::Execute(SqlConnection* conn)
 
     LOCK_DB_CONN(conn);
 
-    conn->BeginTransaction();
-
-    const int nItems = m_queue.size();
-    for (int i = 0; i < nItems; ++i)
+    return ExecuteSqlTransaction(*conn, [this, conn]()
     {
-        SqlOperation* pStmt = m_queue[i];
-
-        if (!pStmt->Execute(conn))
-        {
-            conn->RollbackTransaction();
-            return false;
-        }
-    }
-
-    return conn->CommitTransaction();
+        for (SqlOperation* statement : m_queue)
+            if (!statement->Execute(conn))
+                return false;
+        return true;
+    });
 }
 
 SqlPreparedRequest::SqlPreparedRequest(int nIndex, SqlStmtParameters* arg) : m_nIndex(nIndex), m_param(arg)
@@ -100,13 +93,19 @@ bool SqlQuery::Execute(SqlConnection* conn)
 
 void SqlResultQueue::Update()
 {
-    std::lock_guard<std::mutex> guard(m_mutex);
-
-    /// execute the callbacks waiting in the synchronization queue
-    while (!m_queue.empty())
+    std::queue<std::unique_ptr<MaNGOS::IQueryCallback>> callbacks;
     {
-        auto const callback = std::move(m_queue.front());
-        m_queue.pop();
+        // Do not hold the result queue mutex while invoking arbitrary
+        // world-thread callbacks. The DB worker must be able to enqueue
+        // query results even while a callback waits for ordered SQL work.
+        std::lock_guard<std::mutex> guard(m_mutex);
+        callbacks.swap(m_queue);
+    }
+
+    while (!callbacks.empty())
+    {
+        auto const callback = std::move(callbacks.front());
+        callbacks.pop();
         callback->Execute();
     }
 }

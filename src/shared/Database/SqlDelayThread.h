@@ -55,6 +55,11 @@ class SqlDelayThread : public MaNGOS::Runnable
             return true;
         }
 
+        // Take ownership of an operation, enqueue it behind prior work and
+        // wait for the worker's result. A null operation is a FIFO barrier.
+        // Only call while the DB worker is live, never from a DB worker.
+        bool DelayAndWait(std::unique_ptr<SqlOperation> operation = nullptr);
+
         virtual void Stop();                                ///< Stop event
         virtual void run();                                 ///< Main Thread loop
 };
