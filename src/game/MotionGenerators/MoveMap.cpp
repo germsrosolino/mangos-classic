@@ -130,9 +130,14 @@ namespace MMAP
         }
 
         dtNavMeshParams params{};
-        const bool validParams = fread(&params, sizeof(params), 1, file) == 1;
+#ifdef DT_POLYREF64
+        constexpr bool uses64BitPolyRefs = true;
+#else
+        constexpr bool uses64BitPolyRefs = false;
+#endif
+        const bool validParams = RealmMemory::ReadMapParams(file, params, uses64BitPolyRefs);
         fclose(file);
-        if (!validParams || params.maxTiles <= 0 || params.maxPolys <= 0)
+        if (!validParams)
         {
             sLog.outError("MMAP:loadMapData: Bad header in mmap %s", fileName);
             delete[] fileName;

@@ -8,6 +8,17 @@
 
 namespace RealmMemory
 {
+    // The 64-bit Detour generator writes 1 << DT_POLY_BITS (31) to
+    // the signed maxPolys field. On Classic that serializes as INT_MIN.
+    // Detour ignores maxPolys in its 64-bit path; do not reject that value.
+    // A zero maxTiles may represent an empty map.
+    template<class Params>
+    bool ReadMapParams(FILE* file, Params& params, bool uses64BitPolyRefs)
+    {
+        return file && std::fread(&params, sizeof(params), 1, file) == 1 &&
+            params.maxTiles >= 0 && (uses64BitPolyRefs || params.maxPolys > 0);
+    }
+
     // Validate the outer file length and hold the allocation until ownership
     // is explicitly transferred to the navigation library by the caller.
     template<class Allocator, class Deleter>
