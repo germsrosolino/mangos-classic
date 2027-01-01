@@ -16,6 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include "Diagnostics/RealmMemoryLedger.h"
 #include "Entities/GameObject.h"
 #include "Quests/QuestDef.h"
 #include "Globals/ObjectMgr.h"
@@ -98,10 +99,12 @@ GameObject::GameObject() : WorldObject(),
     m_delayedActionTimer = 0;
 
     m_goGroup = nullptr;
+    RealmMemory::Count(RealmMemory::GameObject, 1);
 }
 
 GameObject::~GameObject()
 {
+    RealmMemory::Count(RealmMemory::GameObject, -1);
     delete m_model;
 }
 

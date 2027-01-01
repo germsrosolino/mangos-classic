@@ -16,6 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include "Diagnostics/RealmMemoryLedger.h"
 #include "Entities/Creature.h"
 #include "Database/DatabaseEnv.h"
 #include "Server/WorldPacket.h"
@@ -133,6 +134,20 @@ bool CreatureCreatePos::Relocate(Creature* cr) const
     return true;
 }
 
+namespace
+{
+    RealmMemory::ObjectKind RealmCreatureKind(CreatureSubtype subtype)
+    {
+        switch (subtype)
+        {
+            case CREATURE_SUBTYPE_PET: return RealmMemory::CreaturePet;
+            case CREATURE_SUBTYPE_TOTEM: return RealmMemory::CreatureTotem;
+            case CREATURE_SUBTYPE_TEMPORARY_SUMMON: return RealmMemory::CreatureTempSummon;
+            default: return RealmMemory::CreatureGeneric;
+        }
+    }
+}
+
 Creature::Creature(CreatureSubtype subtype) : Unit(),
     m_gossipMenuId(0), m_lootMoney(0), m_lootGroupRecipientId(0),
     m_lootStatus(CREATURE_LOOT_STATUS_NONE),
@@ -152,10 +167,12 @@ Creature::Creature(CreatureSubtype subtype) : Unit(),
     m_valuesCount = UNIT_END;
 
     SetWalk(true, true);
+    RealmMemory::Count(RealmCreatureKind(subtype), 1);
 }
 
 Creature::~Creature()
 {
+    RealmMemory::Count(RealmCreatureKind(m_subtype), -1);
     if (GetVisibilityData().IsLargeVisibility())
         printf("");
     CleanupsBeforeDelete();
