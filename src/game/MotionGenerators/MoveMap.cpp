@@ -20,12 +20,21 @@
 #include "Entities/Unit.h"
 #include "MotionGenerators/MoveMap.h"
 #include "MoveMapSharedDefines.h"
+#include "Diagnostics/RealmMemoryLedger.h"
+#include "Diagnostics/MMapPayloadReader.h"
 
 namespace MMAP
 {
     constexpr char MAP_FILE_NAME_FORMAT[] = "mmaps/%03i.mmap";
     constexpr char TILE_FILE_NAME_FORMAT[] = "mmaps/%03i%02i%02i.mmtile";
     constexpr char GO_FILE_NAME_FORMAT[] = "mmaps/go%04i.mmtile";
+
+    static auto ReadTilePayload(FILE* file, uint32 size)
+    {
+        return RealmMemory::ReadPayload(file, size, sizeof(dtMeshHeader),
+            [](size_t bytes) { return static_cast<unsigned char*>(dtAlloc(bytes, DT_ALLOC_PERM)); },
+            &dtFree);
+    }
 
     // ######################## MMapFactory ########################
     // our global singleton copy
@@ -95,8 +104,9 @@ namespace MMAP
     // ######################## MMapManager ########################
     MMapManager::~MMapManager()
     {
-        // by now we should not have maps loaded
-        // if we had, tiles in MMapData->mmapLoadedTiles, their actual data is lost!
+        // Owned meshes free their payloads during destruction. Clear only the
+        // diagnostic tile entries; terrain grid lifetimes are independent.
+        RealmMemory::Tiles().ClearTiles();
     }
 
     bool MMapManager::loadMapData(std::string const& basePath, uint32 mapId)
@@ -119,9 +129,20 @@ namespace MMAP
             return false;
         }
 
-        dtNavMeshParams params;
-        fread(&params, sizeof(dtNavMeshParams), 1, file);
+        dtNavMeshParams params{};
+#ifdef DT_POLYREF64
+        constexpr bool uses64BitPolyRefs = true;
+#else
+        constexpr bool uses64BitPolyRefs = false;
+#endif
+        const bool validParams = RealmMemory::ReadMapParams(file, params, uses64BitPolyRefs);
         fclose(file);
+        if (!validParams)
+        {
+            sLog.outError("MMAP:loadMapData: Bad header in mmap %s", fileName);
+            delete[] fileName;
+            return false;
+        }
 
         dtNavMesh* mesh = dtAllocNavMesh();
         MANGOS_ASSERT(mesh);
@@ -229,10 +250,9 @@ namespace MMAP
         }
 
         // read header
-        MmapTileHeader fileHeader;
-        fread(&fileHeader, sizeof(MmapTileHeader), 1, file);
-
-        if (fileHeader.mmapMagic != MMAP_MAGIC)
+        MmapTileHeader fileHeader{};
+        if (fread(&fileHeader, sizeof(fileHeader), 1, file) != 1 ||
+            fileHeader.mmapMagic != MMAP_MAGIC)
         {
             sLog.outError("MMAP:loadMap: Bad header in mmap %03u%02i%02i.mmtile", mapId, x, y);
             fclose(file);
@@ -247,33 +267,29 @@ namespace MMAP
             return false;
         }
 
-        unsigned char* data = (unsigned char*)dtAlloc(fileHeader.size, DT_ALLOC_PERM);
-        MANGOS_ASSERT(data);
-
-        size_t result = fread(data, fileHeader.size, 1, file);
-        if (!result)
+        auto data = ReadTilePayload(file, fileHeader.size);
+        fclose(file);
+        if (!data)
         {
             sLog.outError("MMAP:loadMap: Bad header or data in mmap %03u%02i%02i.mmtile", mapId, x, y);
-            fclose(file);
             return false;
         }
 
-        fclose(file);
-
-        dtMeshHeader* header = (dtMeshHeader*)data;
+        dtMeshHeader* header = reinterpret_cast<dtMeshHeader*>(data.get());
         dtTileRef tileRef = 0;
 
         // memory allocated for data is now managed by detour, and will be deallocated when the tile is removed
-        dtStatus dtResult = mmapData->navMesh->addTile(data, fileHeader.size, DT_TILE_FREE_DATA, 0, &tileRef);
+        dtStatus dtResult = mmapData->navMesh->addTile(data.get(), fileHeader.size, DT_TILE_FREE_DATA, 0, &tileRef);
         if (dtStatusFailed(dtResult))
         {
             sLog.outError("MMAP:loadMap: Could not load %03u%02i%02i.mmtile into navmesh", mapId, x, y);
-            dtFree(data);
             return false;
         }
+        data.release(); // Detour now owns the payload.
 
         mmapData->mmapLoadedTiles.insert(std::pair<uint32, dtTileRef>(packedGridPos, tileRef));
         ++loadedTiles;
+        RealmMemory::Tiles().SetTile(mapId, x, y, fileHeader.size);
         DEBUG_FILTER_LOG(LOG_FILTER_MAP_LOADING, "MMAP:loadMap: Loaded mmtile %03i[%02i,%02i] into %03i[%02i,%02i]", mapId, x, y, mapId, header->x, header->y);
         return true;
     }
@@ -295,23 +311,21 @@ namespace MMAP
 
         // load and init dtNavMesh - read parameters from file
         uint32 pathLen = basePath.length() + strlen(GO_FILE_NAME_FORMAT) + 1;
-        char* fileName = new char[pathLen];
-        snprintf(fileName, pathLen, (basePath + GO_FILE_NAME_FORMAT).c_str(), displayId);
+        std::unique_ptr<char[]> fileName(new char[pathLen]);
+        snprintf(fileName.get(), pathLen, (basePath + GO_FILE_NAME_FORMAT).c_str(), displayId);
 
-        FILE* file = fopen(fileName, "rb");
+        FILE* file = fopen(fileName.get(), "rb");
         if (!file)
         {
-            DEBUG_LOG("MMAP:loadGameObject: Error: Could not open mmap file %s", fileName);
-            delete[] fileName;
+            DEBUG_LOG("MMAP:loadGameObject: Error: Could not open mmap file %s", fileName.get());
             return false;
         }
 
-        MmapTileHeader fileHeader;
-        fread(&fileHeader, sizeof(MmapTileHeader), 1, file);
-
-        if (fileHeader.mmapMagic != MMAP_MAGIC)
+        MmapTileHeader fileHeader{};
+        if (fread(&fileHeader, sizeof(fileHeader), 1, file) != 1 ||
+            fileHeader.mmapMagic != MMAP_MAGIC)
         {
-            sLog.outError("MMAP:loadGameObject: Bad header in mmap %s", fileName);
+            sLog.outError("MMAP:loadGameObject: Bad header in mmap %s", fileName.get());
             fclose(file);
             return false;
         }
@@ -319,35 +333,29 @@ namespace MMAP
         if (fileHeader.mmapVersion != MMAP_VERSION)
         {
             sLog.outError("MMAP:loadGameObject: %s was built with generator v%i, expected v%i",
-                fileName, fileHeader.mmapVersion, MMAP_VERSION);
+                fileName.get(), fileHeader.mmapVersion, MMAP_VERSION);
             fclose(file);
             return false;
         }
-        unsigned char* data = (unsigned char*)dtAlloc(fileHeader.size, DT_ALLOC_PERM);
-        MANGOS_ASSERT(data);
-
-        size_t result = fread(data, fileHeader.size, 1, file);
-        if (!result)
-        {
-            sLog.outError("MMAP:loadGameObject: Bad header or data in mmap %s", fileName);
-            fclose(file);
-            return false;
-        }
-
+        auto data = ReadTilePayload(file, fileHeader.size);
         fclose(file);
+        if (!data)
+        {
+            sLog.outError("MMAP:loadGameObject: Bad header or data in mmap %s", fileName.get());
+            return false;
+        }
 
         dtNavMesh* mesh = dtAllocNavMesh();
         MANGOS_ASSERT(mesh);
-        dtStatus r = mesh->init(data, fileHeader.size, DT_TILE_FREE_DATA);
+        dtStatus r = mesh->init(data.get(), fileHeader.size, DT_TILE_FREE_DATA);
         if (dtStatusFailed(r))
         {
             dtFreeNavMesh(mesh);
-            sLog.outError("MMAP:loadGameObject: Failed to initialize dtNavMesh from file %s. Result 0x%x.", fileName, r);
-            delete[] fileName;
+            sLog.outError("MMAP:loadGameObject: Failed to initialize dtNavMesh from file %s. Result 0x%x.", fileName.get(), r);
             return false;
         }
-        DETAIL_LOG("MMAP:loadGameObject: Loaded file %s [size=%u]", fileName, fileHeader.size);
-        delete[] fileName;
+        data.release(); // Detour now owns the payload.
+        DETAIL_LOG("MMAP:loadGameObject: Loaded file %s [size=%u]", fileName.get(), fileHeader.size);
 
         m_loadedModels.emplace(displayId, std::make_unique<MMapGOData>(mesh));
         return true;
@@ -416,6 +424,7 @@ namespace MMAP
         {
             mmapData->mmapLoadedTiles.erase(packedGridPos);
             --loadedTiles;
+            RealmMemory::Tiles().SetTile(mapId, x, y, 0);
             DEBUG_FILTER_LOG(LOG_FILTER_MAP_LOADING, "MMAP:unloadMap: Unloaded mmtile %03i[%02i,%02i] from %03i", mapId, x, y, mapId);
             return true;
         }
@@ -439,15 +448,18 @@ namespace MMAP
             uint32 x = (i->first >> 16);
             uint32 y = (i->first & 0x0000FFFF);
             dtStatus dtResult = mmapData->navMesh->removeTile(i->second, nullptr, nullptr);
+            --loadedTiles; // the map is being destroyed below, even if removeTile fails
             if (dtStatusFailed(dtResult))
                 sLog.outError("MMAP:unloadMap: Could not unload %03u%02i%02i.mmtile from navmesh", mapId, x, y);
             else
             {
-                --loadedTiles;
                 DEBUG_FILTER_LOG(LOG_FILTER_MAP_LOADING, "MMAP:unloadMap: Unloaded mmtile %03i[%02i,%02i] from %03i", mapId, x, y, mapId);
             }
         }
 
+        // The navmesh destructor frees any owned tiles even if removeTile failed.
+        for (const auto& tile : mmapData->mmapLoadedTiles)
+            RealmMemory::Tiles().SetTile(mapId, tile.first >> 16, tile.first & 0xFFFF, 0);
         loadedMMaps.erase(mapId);
         DEBUG_FILTER_LOG(LOG_FILTER_MAP_LOADING, "MMAP:unloadMap: Unloaded %03i.mmap", mapId);
 

@@ -16,6 +16,7 @@
  * Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
  */
 
+#include "Diagnostics/RealmMemoryLedger.h"
 #include "Log/Log.h"
 #include "Grids/CellImpl.h"
 #include "GridDefines.h"
@@ -68,10 +69,12 @@ GridMap::GridMap(): m_gridIntHeightMultiplier(0)
     m_liquid_map  = nullptr;
     m_fullyLoaded = false;
     m_hasTerrain = false;
+    RealmMemory::Count(RealmMemory::GridMap, 1);
 }
 
 GridMap::~GridMap()
 {
+    RealmMemory::Count(RealmMemory::GridMap, -1);
     unloadData();
 }
 
@@ -729,9 +732,13 @@ TerrainInfo::TerrainInfo(uint32 mapid) : m_mapId(mapid)
 
 TerrainInfo::~TerrainInfo()
 {
-    for (int k = 0; k < MAX_NUMBER_OF_GRIDS; ++k)
-        for (auto& m_GridMap : m_GridMaps)
-            delete m_GridMap[k];
+    for (int y = 0; y < MAX_NUMBER_OF_GRIDS; ++y)
+        for (int x = 0; x < MAX_NUMBER_OF_GRIDS; ++x)
+            if (m_GridMaps[x][y])
+            {
+                RealmMemory::Tiles().SetTerrain(m_mapId, x, y, false);
+                delete m_GridMaps[x][y];
+            }
 
     m_vmgr->unloadMap(m_mapId);
     MMAP::MMapFactory::createOrGetMMapManager()->unloadMap(m_mapId);
@@ -791,6 +798,7 @@ void TerrainInfo::CleanUpGrids(const uint32 diff)
             if (pMap && iRef == 0)
             {
                 m_GridMaps[x][y] = nullptr;
+                RealmMemory::Tiles().SetTerrain(m_mapId, x, y, false);
                 m_GridMapsLoadAttempted[x][y] = false;
                 // delete grid data if reference count == 0
                 pMap->unloadData();
@@ -1301,6 +1309,7 @@ GridMap* TerrainInfo::LoadMapAndVMap(const uint32 x, const uint32 y, bool mapOnl
 
             delete[] tmp;
             m_GridMaps[x][y] = map;
+            RealmMemory::Tiles().SetTerrain(m_mapId, x, y, true);
         }
     }
 
